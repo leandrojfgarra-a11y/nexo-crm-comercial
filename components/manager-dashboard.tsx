@@ -36,7 +36,7 @@ export function ManagerDashboard({ metrics, weekly, monthly, sellers, products, 
   ]
 
   return (
-    <div className="space-y-5">
+    <div className="crm-manager-dashboard space-y-5">
       {/* Mensagens de erro */}
       {errors.map(error => <p key={error} role="alert" className="msg-base msg-danger">{error}</p>)}
 
@@ -155,13 +155,13 @@ function Metric({ label, value }: { label: string; value: string | number }) {
 }
 
 function Chart({ title, points, variant = 'trend', unavailable = false, empty = false }: { title: string; points: ManagerChartPoint[]; variant?: 'trend' | 'rank'; unavailable?: boolean; empty?: boolean }) {
-  const palette = ['#2878d0', '#18a7b5', '#805ad5', '#e59a19', '#15966a', '#dc5b82', '#52657f', '#e06c35']
+  const palette = ['var(--dashboard-blue)', '#18a7b5', '#805ad5', '#e59a19', '#15966a', '#dc5b82', '#52657f', '#e06c35']
   const semanticColor = (label: string, index: number) => {
     const value = label.toLocaleLowerCase('pt-BR')
     if (value.includes('ganh') || value.includes('aceit') || value.includes('won')) return '#15966a'
     if (value.includes('perdid') || value.includes('recus')) return '#dc4c64'
     if (value.includes('cancel')) return '#718096'
-    if (value.includes('abert') || value.includes('análise')) return '#2878d0'
+    if (value.includes('abert') || value.includes('análise')) return 'var(--dashboard-blue)'
     return palette[index % palette.length]
   }
   const max = Math.max(1, ...points.map(point => point.value))
@@ -177,9 +177,9 @@ function Chart({ title, points, variant = 'trend', unavailable = false, empty = 
       <div className="flex items-baseline gap-2"><strong className="text-xl font-bold">{points.reduce((sum, point) => sum + point.value, 0)}</strong><span className="text-xs text-muted">vendas no gráfico</span></div>
       <svg viewBox="0 0 600 175" preserveAspectRatio="none" role="img" aria-label={`${title}: ${points.map(point => `${point.label} ${point.value}`).join(', ')}`} className="mt-2 h-32 w-full overflow-visible">
         {[40, 95, 150].map(y => <line key={y} x1="24" x2="578" y1={y} y2={y} stroke="currentColor" className="text-slate-200" strokeDasharray="3 5" />)}
-        <defs><linearGradient id={`chart-area-${title.replace(/[^a-z0-9]/gi, '')}`} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#2878d0" stopOpacity=".26"/><stop offset="100%" stopColor="#20b9d2" stopOpacity=".02"/></linearGradient></defs>
+        <defs><linearGradient id={`chart-area-${title.replace(/[^a-z0-9]/gi, '')}`} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="var(--dashboard-blue)" stopOpacity=".26"/><stop offset="100%" stopColor="#20b9d2" stopOpacity=".02"/></linearGradient></defs>
         {areaPath && <path d={areaPath} fill={`url(#chart-area-${title.replace(/[^a-z0-9]/gi, '')})`} />}
-        {linePath && <path d={linePath} fill="none" stroke="#2878d0" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />}
+        {linePath && <path d={linePath} fill="none" stroke="var(--dashboard-blue)" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />}
         {coordinates.map((point, index) => <g key={`${points[index].label}-${index}`}><circle cx={point.x} cy={point.y} r="5" fill="white" stroke={semanticColor(points[index].label, index)} strokeWidth="3" /><title>{`${points[index].label}: ${points[index].value}`}</title></g>)}
       </svg>
       <div className="-mt-1 flex justify-between gap-1 text-[10px] text-muted">{points.map((point, index) => <span key={`${point.label}-${index}`} className="min-w-0 truncate text-center" title={`${point.label}: ${point.value}`}>{point.label}</span>)}</div>

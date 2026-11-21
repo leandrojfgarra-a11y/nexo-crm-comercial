@@ -2,9 +2,9 @@
 
 @theme {
   /* Cores primárias e identidade Nexo */
-  --color-ink: #172334;
+  --color-ink: #1E293B;
   --color-muted: #718096;
-  --color-canvas: #f4f7fb;
+  --color-canvas: #EFF6FF;
   --color-surface: #ffffff;
   --color-navy: #10233f;
   --color-navy-soft: #1a3558;
@@ -36,6 +36,7 @@
 
 :root {
   color-scheme: light;
+  --dashboard-blue: #2878d0;
   background: var(--color-canvas);
   color: var(--color-ink);
 }
@@ -589,4 +590,34 @@ main textarea:disabled {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+/* Tema claro azul restrito ao shell e ao Painel Gerencial. */
+.min-h-screen:not(.dark-theme) {
+  --color-blue: #2563EB;
+  --color-blue-hover: #1D4ED8;
+  --dashboard-blue: #2563EB;
+}
+
+.min-h-screen:not(.dark-theme) .crm-manager-dashboard .card-base,
+.min-h-screen:not(.dark-theme) .crm-manager-dashboard .panel-base,
+.min-h-screen:not(.dark-theme) .crm-manager-dashboard .metric-tile {
+  border-color: #CBD5E1;
+  background-color: #FFFFFF;
+}
+
+.min-h-screen:not(.dark-theme) .crm-manager-dashboard .panel-header {
+  border-bottom-color: #CBD5E1;
+}
+
+.min-h-screen:not(.dark-theme) .crm-manager-dashboard [class*="border-slate-200"],
+.min-h-screen:not(.dark-theme) .crm-manager-dashboard [class~="border-slate-100"] {
+  border-color: #CBD5E1;
+}
+
+.min-h-screen:not(.dark-theme) .crm-manager-dashboard [class~="bg-slate-100"] {
+  background-color: #DBEAFE;
+}
+
+.min-h-screen:not(.dark-theme) .crm-manager-dashboard [class~="divide-slate-100"] {
+  --tw-divide-color: #CBD5E1;
 }
