@@ -4,7 +4,7 @@ import { FormEvent, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { saveAgendaEvent, deleteAgendaEvent, setAgendaEventStatus } from './actions'
 import styles from './agenda-calendar.module.css'
-import { agendaDateKey, agendaWeekDays, filterAgendaEvents, type AgendaCalendarEvent } from '@/lib/agenda-calendar-data'
+import { agendaDateKey, agendaEventSlotForDay, agendaWeekDays, filterAgendaEvents, groupAgendaEventsByDays, type AgendaCalendarEvent } from '@/lib/agenda-calendar-data'
 
 type Event = AgendaCalendarEvent
 type ContactOption = { id: string; name: string; phone: string | null }
@@ -56,7 +56,7 @@ const dayLabel = (d: string) => new Intl.DateTimeFormat('pt-BR', { weekday: 'sho
 const fullDayLabel = (d: string) => new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric', timeZone: zone }).format(new Date(`${d}T12:00:00-03:00`))
 const plusHour = (value: string) => { const [h, m] = value.split(':').map(Number); const total = h * 60 + m + 60; return total <= 1439 ? `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}` : '23:59' }
 
-const TIME_SLOTS = Array.from({ length: 17 }, (_, i) => `${String(i + 6).padStart(2, '0')}:00`)
+const TIME_SLOTS = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, '0')}:00`)
 const SLOT_H = 56
 const COLORS = [{ value: '#2563EB', label: 'Azul' }, { value: '#16A34A', label: 'Verde' }, { value: '#D97706', label: 'Âmbar' }, { value: '#7C3AED', label: 'Roxo' }, { value: '#0891B2', label: 'Ciano' }, { value: '#DC2626', label: 'Vermelho' }]
 const defaultColor = (eventType: string) => (eventType === 'contact' ? '#0891B2' : eventType === 'service' ? '#7C3AED' : eventType === 'note' ? '#D97706' : '#2563EB')
@@ -109,7 +109,9 @@ export default function AgendaCalendar(props: Props) {
     contactId: contactFilter,
     search,
   }, contacts, services), [assignedFilter, contactFilter, contacts, events, search, services, statusFilter])
-  const grouped = useMemo(() => filteredEvents.reduce<Record<string, Event[]>>((a, e) => { (a[dateKey(e.starts_at)] ??= []).push(e); return a }, {}), [filteredEvents])
+  const weekDays = useMemo(() => agendaWeekDays(selected), [selected])
+  const visibleDays = view === 'month' ? days : view === 'week' ? weekDays : [selected]
+  const grouped = useMemo(() => groupAgendaEventsByDays(filteredEvents, visibleDays), [filteredEvents, visibleDays])
 
   const addDays = (day: string, n: number) => { const d = new Date(`${day}T12:00:00-03:00`); d.setDate(d.getDate() + n); return parts(d).date }
   const addMonths = (m: string, day: string, n: number) => {
@@ -158,7 +160,6 @@ export default function AgendaCalendar(props: Props) {
   const contactFor = (e: Event) => e.contact_id ? contacts.find((x) => x.id === e.contact_id) : undefined
   const serviceFor = (e: Event) => e.service_id ? services.find((x) => x.id === e.service_id) : undefined
 
-  const weekDays = useMemo(() => agendaWeekDays(selected), [selected])
   const weekStart = weekDays[0]
   const eventsByDay = grouped
   const dayEvents = useMemo(() => (eventsByDay[selected] ?? []).slice().sort((a, b) => a.starts_at.localeCompare(b.starts_at)), [eventsByDay, selected])
@@ -232,7 +233,7 @@ export default function AgendaCalendar(props: Props) {
                 <div key={day} onClick={() => { setSelected(day); if (canCreate) openFor(day) }} className={`min-h-[92px] border-b border-r border-slate-100 p-1.5 transition sm:min-h-[104px] sm:p-2 ${outside ? 'bg-slate-50 text-slate-400' : 'bg-white'} ${canCreate ? 'cursor-pointer hover:bg-blue-50' : 'cursor-pointer'} ${isToday ? 'ring-2 ring-inset ring-blue' : ''} ${isSelected ? 'bg-blue-50' : ''}`}>
                   <div className={`mb-1.5 flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold ${isToday ? 'bg-blue text-white' : isSelected ? 'bg-blue-100 text-blue' : 'text-slate-500'}`}>{Number(day.slice(-2))}</div>
                   <div className="space-y-1">
-                    {list.slice(0, 4).map((e) => { const st = eventStyle(e); return (<button type="button" key={e.id} onClick={(x) => { x.stopPropagation(); setDetail(e) }} className={`block w-full truncate rounded border px-1.5 py-1 text-left text-[10px] font-semibold hover:opacity-90 ${st.cls}`} style={{ backgroundColor: st.bg, color: st.fg, borderColor: st.border }}>{!e.all_day && <span className="mr-1 text-[9px] font-bold opacity-80">{clock(e.starts_at)}</span>}{e.title}</button>) })}
+                    {list.slice(0, 4).map((e) => { const st = eventStyle(e); const continuing = dateKey(e.starts_at) < day; return (<button type="button" key={e.id} onClick={(x) => { x.stopPropagation(); setDetail(e) }} className={`block w-full truncate rounded border px-1.5 py-1 text-left text-[10px] font-semibold hover:opacity-90 ${st.cls}`} style={{ backgroundColor: st.bg, color: st.fg, borderColor: st.border }}>{continuing && <span className="mr-1">Continua ·</span>}{!e.all_day && <span className="mr-1 text-[9px] font-bold opacity-80">{clock(e.starts_at)}</span>}{e.title}</button>) })}
                     {list.length > 4 && <p className="px-1 text-[10px] font-medium text-slate-400">+{list.length - 4} evento(s)</p>}
                   </div>
                 </div>
@@ -255,11 +256,11 @@ export default function AgendaCalendar(props: Props) {
                   <div className="border-b border-r border-slate-200 px-1 py-2 text-center text-[10px] font-semibold text-slate-400" style={{ height: SLOT_H }}>{slot}</div>
                   {weekDays.map((day) => {
                     const isToday = day === today
-                    const slotEvents = (eventsByDay[day] ?? []).filter((e) => e.all_day ? slot === TIME_SLOTS[0] : clock(e.starts_at).slice(0, 2) === slot.slice(0, 2))
+                    const slotEvents = (eventsByDay[day] ?? []).filter((e) => agendaEventSlotForDay(e, day, TIME_SLOTS) === slot)
                     return (
                       <div key={`${day}-${slot}`} onClick={() => { navigate({ view: 'week', day }); if (canCreate) openFor(day) }} className={`relative border-b border-r border-slate-100 p-0.5 ${canCreate ? 'cursor-pointer hover:bg-blue-50/50' : ''} ${isToday ? 'bg-blue-50/30' : ''}`} style={{ height: SLOT_H }}>
                         <div className="flex h-full flex-col gap-0.5 overflow-hidden">
-                          {slotEvents.slice(0, 2).map((e) => { const st = eventStyle(e); return (<button type="button" key={e.id} onClick={(x) => { x.stopPropagation(); setDetail(e) }} className={`block w-full truncate rounded border px-1 py-0.5 text-left text-[10px] font-semibold hover:opacity-90 ${st.cls}`} style={{ backgroundColor: st.bg, color: st.fg, borderColor: st.border }} title={`${e.all_day ? 'Dia inteiro' : clock(e.starts_at)} ${e.title}`}>{!e.all_day && <span className="mr-0.5 opacity-80">{clock(e.starts_at)}</span>}{e.title}</button>) })}
+                          {slotEvents.slice(0, 2).map((e) => { const st = eventStyle(e); const continuing = dateKey(e.starts_at) < day; return (<button type="button" key={e.id} onClick={(x) => { x.stopPropagation(); setDetail(e) }} className={`block w-full truncate rounded border px-1 py-0.5 text-left text-[10px] font-semibold hover:opacity-90 ${st.cls}`} style={{ backgroundColor: st.bg, color: st.fg, borderColor: st.border }} title={`${continuing ? 'Continua · ' : ''}${e.all_day ? 'Dia inteiro' : clock(e.starts_at)} ${e.title}`}>{continuing ? <span className="mr-0.5 opacity-80">Continua · </span> : !e.all_day && <span className="mr-0.5 opacity-80">{clock(e.starts_at)}</span>}{e.title}</button>) })}
                           {slotEvents.length > 2 && <span className="px-1 text-[9px] font-medium text-slate-400">+{slotEvents.length - 2}</span>}
                         </div>
                       </div>
@@ -279,12 +280,12 @@ export default function AgendaCalendar(props: Props) {
             <div className="px-4 py-3 text-[10px] font-bold uppercase tracking-wide text-slate-500">Compromissos</div>
           </div>
           {TIME_SLOTS.map((slot) => {
-            const slotEvents = dayEvents.filter((e) => e.all_day ? slot === TIME_SLOTS[0] : clock(e.starts_at).slice(0, 2) === slot.slice(0, 2))
+            const slotEvents = dayEvents.filter((e) => agendaEventSlotForDay(e, selected, TIME_SLOTS) === slot)
             return (
               <div key={slot} className="grid border-b border-slate-100" style={{ gridTemplateColumns: '72px minmax(0,1fr)', minHeight: SLOT_H }}>
                 <div className="border-r border-slate-200 px-2 py-3 text-center text-[11px] font-semibold text-slate-500">{slot}</div>
                 <div className={`flex flex-wrap items-start gap-1.5 px-3 py-1.5 ${canCreate ? 'cursor-pointer hover:bg-blue-50/40' : ''}`} onClick={() => canCreate && openFor(selected)}>
-            {slotEvents.map((e) => { const st = eventStyle(e); return (<button type="button" key={e.id} onClick={(x) => { x.stopPropagation(); setDetail(e) }} className={`inline-flex max-w-md items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-sm font-semibold hover:opacity-90 ${st.cls}`} style={{ backgroundColor: st.bg, color: st.fg, borderColor: st.border }}><span className="text-xs opacity-90">{e.all_day ? 'Dia inteiro' : `${clock(e.starts_at)}–${clock(e.ends_at)}`}</span><span className="truncate">{e.title}</span></button>) })}
+            {slotEvents.map((e) => { const st = eventStyle(e); const continuing = dateKey(e.starts_at) < selected; return (<button type="button" key={e.id} onClick={(x) => { x.stopPropagation(); setDetail(e) }} className={`inline-flex max-w-md items-center gap-2 rounded-lg border px-3 py-1.5 text-left text-sm font-semibold hover:opacity-90 ${st.cls}`} style={{ backgroundColor: st.bg, color: st.fg, borderColor: st.border }}><span className="text-xs opacity-90">{continuing ? 'Continua · ' : ''}{e.all_day ? 'Dia inteiro' : `${clock(e.starts_at)}–${clock(e.ends_at)}`}</span><span className="truncate">{e.title}</span></button>) })}
                 </div>
               </div>
             )

@@ -5,6 +5,9 @@ import {
   agendaCalendarDays,
   agendaDateKey,
   agendaDateTimeToIso,
+  agendaEventSlotForDay,
+  agendaEventOverlapsPeriod,
+  groupAgendaEventsByDays,
   agendaPeriodBounds,
   agendaWeekDays,
   buildAgendaEventPayload,
@@ -55,7 +58,7 @@ test('os limites de mês, semana e dia usam o mesmo período local exibido', () 
   const month = agendaPeriodBounds('month', '2026-11', '2026-11-19')
   assert.deepEqual([month.startDay, month.endDay], ['2026-11-01', '2026-12-05'])
   assert.equal(month.from, '2026-11-01T03:00:00.000Z')
-  assert.equal(month.to, '2026-12-06T02:59:59.999Z')
+  assert.equal(month.toExclusive, '2026-12-06T03:00:00.000Z')
   assert.deepEqual(agendaCalendarDays('2026-11'), month.days)
 
   const week = agendaPeriodBounds('week', '2026-11', '2026-11-19')
@@ -65,7 +68,73 @@ test('os limites de mês, semana e dia usam o mesmo período local exibido', () 
   const day = agendaPeriodBounds('day', '2026-11', '2026-11-19')
   assert.deepEqual([day.startDay, day.endDay], ['2026-11-19', '2026-11-19'])
   assert.equal(day.from, '2026-11-19T03:00:00.000Z')
-  assert.equal(day.to, '2026-11-20T02:59:59.999Z')
+  assert.equal(day.toExclusive, '2026-11-20T03:00:00.000Z')
+})
+
+test('sobreposição de períodos usa início inclusivo e fim exclusivo', () => {
+  const from = '2026-11-20T03:00:00.000Z'
+  const toExclusive = '2026-11-23T03:00:00.000Z'
+  const overlaps = (start, end, allDay = false) => agendaEventOverlapsPeriod(start, end, from, toExclusive, allDay)
+
+  assert.equal(overlaps('2026-11-21T12:00:00Z', '2026-11-21T13:00:00Z'), true, 'evento dentro')
+  assert.equal(overlaps('2026-11-20T02:00:00Z', '2026-11-21T13:00:00Z'), true, 'começa antes e termina dentro')
+  assert.equal(overlaps('2026-11-22T12:00:00Z', '2026-11-24T13:00:00Z'), true, 'começa dentro e termina depois')
+  assert.equal(overlaps('2026-11-19T12:00:00Z', '2026-11-24T13:00:00Z'), true, 'cobre todo o período')
+  assert.equal(overlaps('2026-11-19T12:00:00Z', '2026-11-20T03:00:00Z'), false, 'termina exatamente no início')
+  assert.equal(overlaps('2026-11-23T03:00:00Z', '2026-11-23T04:00:00Z'), false, 'começa exatamente no fim')
+  assert.equal(overlaps('2026-11-19T12:00:00Z', '2026-11-20T02:59:00Z'), false, 'totalmente antes')
+  assert.equal(overlaps('2026-11-23T04:00:00Z', '2026-11-23T05:00:00Z'), false, 'totalmente depois')
+  assert.equal(overlaps('2026-11-19T12:00:00Z', '2026-11-20T03:00:00Z', true), true, 'dia inteiro inclui o dia final')
+})
+
+test('eventos atravessando meia-noite, semanas e meses aparecem uma vez em cada dia abrangido', () => {
+  const overnight = event({
+    starts_at: agendaDateTimeToIso('2026-11-21', '23:00'),
+    ends_at: agendaDateTimeToIso('2026-11-22', '02:00'),
+  })
+  const weekDays = ['2026-11-21', '2026-11-22', '2026-11-23']
+  const weekGroups = groupAgendaEventsByDays([overnight, overnight], weekDays)
+  assert.equal(weekGroups['2026-11-21'].length, 1)
+  assert.equal(weekGroups['2026-11-22'].length, 1)
+  assert.equal(weekGroups['2026-11-23'].length, 0, 'fim exclusivo não ocupa o dia seguinte')
+  assert.equal(Object.values(weekGroups).flat().filter((row) => row.id === overnight.id).length, 2)
+
+  const acrossMonths = event({
+    starts_at: agendaDateTimeToIso('2026-10-31', '23:30'),
+    ends_at: agendaDateTimeToIso('2026-11-01', '01:00'),
+  })
+  const monthGroups = groupAgendaEventsByDays([acrossMonths], ['2026-10-31', '2026-11-01'])
+  assert.deepEqual(Object.entries(monthGroups).map(([day, rows]) => [day, rows.length]), [['2026-10-31', 1], ['2026-11-01', 1]])
+})
+
+test('evento de dia inteiro cobre as datas inicial e final sem duplicar dentro do mesmo dia', () => {
+  const allDay = event({
+    all_day: true,
+    starts_at: agendaDateTimeToIso('2026-11-20', '09:00'),
+    ends_at: agendaDateTimeToIso('2026-11-21', '10:00'),
+  })
+  const grouped = groupAgendaEventsByDays([allDay, allDay], ['2026-11-19', '2026-11-20', '2026-11-21', '2026-11-22'])
+  assert.deepEqual(Object.values(grouped).map((rows) => rows.length), [0, 1, 1, 0])
+  assert.equal(Object.values(grouped).flat().length, 2, 'um registro nas duas datas, não duplicado dentro delas')
+})
+
+test('grade semanal e diária atribui uma única posição horária para cada ocorrência diária', () => {
+  const slots = Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, '0')}:00`)
+  const at = (hour, minute = '00') => agendaDateTimeToIso('2026-11-21', `${String(hour).padStart(2, '0')}:${minute}`)
+  for (const hour of [2, 5, 23]) {
+    const lateOrEarly = event({ starts_at: at(hour), ends_at: agendaDateTimeToIso('2026-11-21', `${String(hour).padStart(2, '0')}:30`) })
+    assert.equal(agendaEventSlotForDay(lateOrEarly, '2026-11-21', slots), `${String(hour).padStart(2, '0')}:00`)
+    assert.equal(slots.filter((slot) => agendaEventSlotForDay(lateOrEarly, '2026-11-21', slots) === slot).length, 1)
+  }
+
+  const overnight = event({ starts_at: at(23), ends_at: agendaDateTimeToIso('2026-11-22', '02:00') })
+  assert.equal(agendaEventSlotForDay(overnight, '2026-11-21', slots), '23:00')
+  assert.equal(agendaEventSlotForDay(overnight, '2026-11-22', slots), '00:00')
+  assert.equal(agendaEventSlotForDay(overnight, '2026-11-23', slots), null)
+
+  const allDay = event({ all_day: true, starts_at: at(9), ends_at: agendaDateTimeToIso('2026-11-22', '10:00') })
+  assert.equal(agendaEventSlotForDay(allDay, '2026-11-21', slots), '00:00')
+  assert.equal(agendaEventSlotForDay(allDay, '2026-11-22', slots), '00:00')
 })
 
 test('eventos são agrupados no dia de Brasília mesmo perto da virada UTC', () => {

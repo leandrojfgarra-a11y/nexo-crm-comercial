@@ -106,8 +106,74 @@ export function agendaPeriodBounds(view: AgendaView, month: string, selectedDay:
     startDay,
     endDay,
     from: agendaDateTimeToIso(startDay, '00:00'),
-    to: new Date(new Date(agendaDateTimeToIso(addDate(endDay, 1), '00:00')).getTime() - 1).toISOString(),
+    // End-exclusive local midnight avoids precision gaps at the end of a period.
+    toExclusive: agendaDateTimeToIso(addDate(endDay, 1), '00:00'),
   }
+}
+
+/** Half-open overlap: [event start, event end) intersects [period start, period end). */
+export function agendaEventOverlapsPeriod(
+  startsAt: string,
+  endsAt: string,
+  from: string,
+  toExclusive: string,
+  allDay = false,
+) {
+  const start = new Date(startsAt).getTime()
+  const end = new Date(endsAt).getTime()
+  const periodStart = new Date(from).getTime()
+  const periodEnd = new Date(toExclusive).getTime()
+  return Number.isFinite(start) && Number.isFinite(end) && Number.isFinite(periodStart) &&
+    Number.isFinite(periodEnd) && start < periodEnd && (allDay ? end >= periodStart : end > periodStart)
+}
+
+export function agendaEventOverlapsDay(
+  event: Pick<AgendaCalendarEvent, 'starts_at' | 'ends_at' | 'all_day'>,
+  day: string,
+) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false
+  if (event.all_day) {
+    return agendaDateKey(event.starts_at) <= day && agendaDateKey(event.ends_at) >= day
+  }
+  const nextDay = addDate(day, 1)
+  return agendaEventOverlapsPeriod(
+    event.starts_at,
+    event.ends_at,
+    agendaDateTimeToIso(day, '00:00'),
+    agendaDateTimeToIso(nextDay, '00:00'),
+  )
+}
+
+/** Places an event once per day on its start-hour slot, or 00:00 when continuing. */
+export function agendaEventSlotForDay(
+  event: Pick<AgendaCalendarEvent, 'starts_at' | 'ends_at' | 'all_day'>,
+  day: string,
+  slots: string[],
+) {
+  if (!agendaEventOverlapsDay(event, day) || slots.length === 0) return null
+  if (event.all_day || agendaDateKey(event.starts_at) < day) return slots[0]
+  const hour = getPart(localDateTimeParts.formatToParts(new Date(event.starts_at)), 'hour')
+  const startSlot = `${hour}:00`
+  return slots.includes(startSlot) ? startSlot : null
+}
+
+/** Adds one event occurrence to each visible day it covers, at most once per day. */
+export function groupAgendaEventsByDays<Event extends Pick<AgendaCalendarEvent, 'id' | 'starts_at' | 'ends_at' | 'all_day'>>(
+  events: Event[],
+  days: string[],
+) {
+  const grouped: Record<string, Event[]> = {}
+  for (const day of days) {
+    const seen = new Set<string>()
+    grouped[day] = []
+    for (const event of events) {
+      if (!seen.has(event.id) && agendaEventOverlapsDay(event, day)) {
+        grouped[day].push(event)
+        seen.add(event.id)
+      }
+    }
+  }
+  return grouped
 }
 
 export function agendaDateTimeToIso(date: string, time: string) {

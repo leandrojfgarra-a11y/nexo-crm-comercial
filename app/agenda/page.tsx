@@ -23,7 +23,7 @@ export default async function AgendaPage({ searchParams }: { searchParams: Promi
   const view = sp.view && ['month', 'week', 'day'].includes(sp.view) ? (sp.view as 'month' | 'week' | 'day') : 'month'
   const selectedDay = sp.day && /^\d{4}-\d{2}-\d{2}$/.test(sp.day) ? sp.day : todayStr
   const month = sp.month && /^\d{4}-\d{2}$/.test(sp.month) ? sp.month : selectedDay.slice(0, 7)
-  const { days, from, to } = agendaPeriodBounds(view, month, selectedDay)
+  const { days, from, toExclusive } = agendaPeriodBounds(view, month, selectedDay)
 
   let events: any[] = []
   let contacts: any[] = []
@@ -39,14 +39,14 @@ export default async function AgendaPage({ searchParams }: { searchParams: Promi
     const metricQuery = () => {
       return applyAgendaReadScope(
         supabase.from('agenda_events').select('id', { count: 'exact', head: true }), actor,
-      ).gte('starts_at', from).lte('starts_at', to)
+      ).lt('starts_at', toExclusive).or(`ends_at.gt.${from},and(all_day.eq.true,ends_at.gte.${from})`)
     }
     const [eventsResult, contactsResult, servicesResult, membersResult, totalMetric, scheduledMetric, completedMetric, cancelledMetric] = await Promise.all([
       applyAgendaReadScope(supabase
         .from('agenda_events')
         .select(AGENDA_EVENT_SELECT_COLUMNS), actor)
-        .gte('starts_at', from)
-        .lte('starts_at', to)
+        .lt('starts_at', toExclusive)
+        .or(`ends_at.gt.${from},and(all_day.eq.true,ends_at.gte.${from})`)
         .order('starts_at'),
       supabase
         .from('people')
