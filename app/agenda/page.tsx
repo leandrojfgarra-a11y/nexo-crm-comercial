@@ -1,6 +1,8 @@
 import { resolveAgendaContext } from '@/lib/agenda-context'
 import { applyAgendaReadScope, isAgendaAdministrator, scopeAgendaEvents } from '@/lib/agenda-security'
-import { hasAgendaSchema } from '@/lib/agenda-schema'
+import { checkAgendaSchema } from '@/lib/agenda-schema'
+import { createAuthAdminClient } from '@/lib/supabase/admin-auth'
+import { agendaLoadErrorMessage, agendaMemberOption } from '@/lib/agenda-load-state'
 import { AGENDA_EVENT_SELECT_COLUMNS, agendaDateKey, agendaPeriodBounds } from '@/lib/agenda-calendar-data'
 import { agendaCalendarInstanceKey } from '@/lib/agenda-modal-state'
 import Link from 'next/link'
@@ -11,12 +13,39 @@ const key = agendaDateKey
 type Params = { month?: string; view?: string; day?: string; notice?: string; action_error?: string; saved?: string; new?: string }
 type AgendaMetrics = { total: number | null; scheduled: number | null; completed: number | null; cancelled: number | null }
 
+async function loadAgendaMembers(companyId: string, userId: string, adminOrOwner: boolean) {
+  try {
+    const admin = createAuthAdminClient()
+    let memberQuery = admin.from('crm_company_members')
+      .select('user_id')
+      .eq('company_id', companyId)
+      .eq('active', true)
+    if (!adminOrOwner) memberQuery = memberQuery.eq('user_id', userId)
+
+    const { data, error } = await memberQuery
+    if (error) return { members: [], error }
+
+    const profiles = await Promise.all((data ?? []).map(async (member) => {
+      const result = await admin.auth.admin.getUserById(member.user_id)
+      return { userId: member.user_id, user: result.data.user, error: result.error }
+    }))
+    const profileError = profiles.find((profile) => profile.error)?.error
+    return {
+      members: profiles.map(({ userId: id, user }) => agendaMemberOption(id, user)),
+      error: profileError ?? null,
+    }
+  } catch {
+    return { members: [], error: { code: 'AGENDA_MEMBER_LOOKUP_FAILED' } }
+  }
+}
+
 export default async function AgendaPage({ searchParams }: { searchParams: Promise<Params> }) {
   const sp = await searchParams
   const { supabase, actor } = await resolveAgendaContext()
   const { companyId, userId } = actor
 
-  const schemaReady = await hasAgendaSchema(supabase)
+  const agendaSchema = await checkAgendaSchema(supabase)
+  const schemaReady = agendaSchema.ready
 
   const today = new Date()
   const todayStr = key(today)
@@ -29,10 +58,12 @@ export default async function AgendaPage({ searchParams }: { searchParams: Promi
   let contacts: any[] = []
   let services: any[] = []
   let members: any[] = []
-  let loadError: string | null = null
+  const loadErrors: string[] = []
+  const emptyStates: string[] = []
   let metrics: AgendaMetrics = { total: null, scheduled: null, completed: null, cancelled: null }
 
   const isAdminOrOwner = isAgendaAdministrator(actor)
+  if (!schemaReady) loadErrors.push(agendaLoadErrorMessage('agenda', agendaSchema.error))
 
   if (schemaReady) {
     // Verificar se o usuário é admin/owner da empresa
@@ -54,7 +85,7 @@ export default async function AgendaPage({ searchParams }: { searchParams: Promi
         .eq('company_id', companyId)
         .order('name'),
       supabase.from('products').select('id,name').eq('company_id', companyId).eq('active', true).order('name'),
-      supabase.from('crm_company_members').select('user_id').eq('company_id', companyId).eq('active', true),
+      loadAgendaMembers(companyId, userId, isAdminOrOwner),
       metricQuery(),
       metricQuery().eq('status', 'scheduled'),
       metricQuery().eq('status', 'completed'),
@@ -68,11 +99,21 @@ export default async function AgendaPage({ searchParams }: { searchParams: Promi
       cancelled: cancelledMetric.error ? null : cancelledMetric.count ?? 0,
     }
 
-    if (eventsResult.error) loadError = `Não foi possível carregar os compromissos: ${eventsResult.error.message}`
+    if (eventsResult.error) loadErrors.push(agendaLoadErrorMessage('agenda', eventsResult.error))
+    if (contactsResult.error) loadErrors.push(agendaLoadErrorMessage('contacts', contactsResult.error))
+    else if ((contactsResult.data ?? []).length === 0) emptyStates.push('Nenhum cliente ou contato foi cadastrado para esta empresa.')
+    if (servicesResult.error) loadErrors.push(agendaLoadErrorMessage('services', servicesResult.error))
+    else if ((servicesResult.data ?? []).length === 0) emptyStates.push('Nenhum produto ou serviço ativo foi cadastrado para esta empresa.')
+    if (membersResult.error) loadErrors.push(agendaLoadErrorMessage('members', membersResult.error))
+    else if (membersResult.members.length === 0) emptyStates.push('Nenhum responsável ativo foi encontrado para esta empresa.')
+    const metricResults = [totalMetric, scheduledMetric, completedMetric, cancelledMetric]
+    if (metricResults.some((result) => result.error)) {
+      loadErrors.push(agendaLoadErrorMessage('metrics', metricResults.find((result) => result.error)?.error))
+    }
     events = scopeAgendaEvents((eventsResult.data ?? []) as any[], actor)
     contacts = (contactsResult.data ?? []) as any[]
     services = (servicesResult.data ?? []) as any[]
-    members = (membersResult.data ?? []) as any[]
+    members = membersResult.members
 
     // Vendedores só veem compromissos próprios
   }
@@ -99,16 +140,8 @@ export default async function AgendaPage({ searchParams }: { searchParams: Promi
         </div>
         {schemaReady && <Link href={`/agenda?view=${view}&month=${month}&day=${selectedDay}&new=1`} className="btn-base btn-primary btn-sm"><span aria-hidden="true">+</span> Novo agendamento</Link>}
       </header>
-      {schemaReady === false && (
-        <p role="alert" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          O endpoint deste ambiente não confirmou o schema da Agenda. Verifique a migration e o projeto Supabase configurado antes de habilitar gravações.
-        </p>
-      )}
-      {loadError && (
-        <p role="alert" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          {loadError}
-        </p>
-      )}
+      {loadErrors.map((message, index) => <p key={`${index}-${message}`} role="alert" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{message}</p>)}
+      {emptyStates.map((message) => <p key={message} role="status" className="mb-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">{message}</p>)}
       {sp.notice && (
         <p role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
           {sp.notice}
@@ -145,7 +178,7 @@ export default async function AgendaPage({ searchParams }: { searchParams: Promi
         canEdit={schemaReady && isAdminOrOwner}
         canDelete={schemaReady && isAdminOrOwner}
         today={todayStr}
-        error={loadError ?? sp.action_error}
+        error={sp.action_error}
         saved={sp.saved}
         userId={userId}
         isAdminOrOwner={isAdminOrOwner}
