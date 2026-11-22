@@ -7,6 +7,7 @@ import { AGENDA_EVENT_SELECT_COLUMNS, agendaDateKey, agendaPeriodBounds } from '
 import { agendaCalendarInstanceKey } from '@/lib/agenda-modal-state'
 import Link from 'next/link'
 import AgendaCalendar from './agenda-calendar'
+import agendaStyles from './agenda-calendar.module.css'
 
 const key = agendaDateKey
 
@@ -138,7 +139,7 @@ export default async function AgendaPage({ searchParams }: { searchParams: Promi
           <h1 className="text-xl font-bold tracking-tight text-ink">Agenda</h1>
           <p className="mt-0.5 text-xs text-muted">Acompanhe compromissos, contatos e serviços da empresa ativa.</p>
         </div>
-        {schemaReady && <Link href={`/agenda?view=${view}&month=${month}&day=${selectedDay}&new=1`} className="btn-base btn-primary btn-sm"><span aria-hidden="true">+</span> Novo agendamento</Link>}
+        {schemaReady && <Link href={`/agenda?view=${view}&month=${month}&day=${selectedDay}&new=1`} className={`btn-base btn-primary btn-sm ${agendaStyles.touchButton} ${view === 'month' || view === 'week' ? agendaStyles.desktopAgendaCreate : ''}`}><span aria-hidden="true">+</span> Novo agendamento</Link>}
       </header>
       {loadErrors.map((message, index) => <p key={`${index}-${message}`} role="alert" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{message}</p>)}
       {emptyStates.map((message) => <p key={message} role="status" className="mb-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">{message}</p>)}

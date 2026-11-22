@@ -78,6 +78,9 @@
 .modalHeader, .modalFooter { border-color: var(--border); background: var(--surface); }
 .modalBody { overscroll-behavior: contain; }
 
+.touchButton:global(.btn-sm) { min-height: 44px; }
+.desktopAgendaCreate { display: none; }
+
 .root [class*="border-slate-"] { border-color: var(--border); }
 .root [class~="text-slate-500"],
 .root [class~="text-slate-600"],
@@ -109,4 +112,12 @@
 @media (max-width: 639px) {
   .formSection { padding: 0.75rem; }
   .root .modal { width: 100%; }
+}
+
+@media (min-width: 640px) {
+  .touchButton:global(.btn-sm) { min-height: 36px; }
+}
+
+@media (min-width: 1280px) {
+  .desktopAgendaCreate { display: inline-flex; }
 }

@@ -84,6 +84,20 @@ export function agendaCalendarDays(month: string) {
   })
 }
 
+/** Returns a selectable date only when it belongs to the currently displayed calendar grid. */
+export function selectAgendaCalendarDay(day: string, calendarDays: string[]) {
+  return calendarDays.includes(day) ? day : null
+}
+
+export function shiftAgendaMonth(month: string, day: string, offset: number) {
+  const [year, monthNumber] = month.split('-').map(Number)
+  const target = new Date(Date.UTC(year, monthNumber - 1 + offset, 1, 12))
+  const targetMonth = `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}`
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate()
+  const dayNumber = Math.min(Number(day.slice(8, 10)) || 1, lastDay)
+  return { month: targetMonth, day: `${targetMonth}-${String(dayNumber).padStart(2, '0')}` }
+}
+
 export function agendaWeekDays(selectedDay: string) {
   const selected = new Date(`${selectedDay}T12:00:00Z`)
   const start = new Date(selected)
@@ -93,6 +107,11 @@ export function agendaWeekDays(selectedDay: string) {
     date.setUTCDate(date.getUTCDate() + index)
     return dateKeyFromUtc(date)
   })
+}
+
+/** Returns a selectable date only when it belongs to the currently displayed week. */
+export function selectAgendaWeekDay(day: string, weekDays: string[]) {
+  return weekDays.includes(day) ? day : null
 }
 
 export function agendaPeriodBounds(view: AgendaView, month: string, selectedDay: string) {

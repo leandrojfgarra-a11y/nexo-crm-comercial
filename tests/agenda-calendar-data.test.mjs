@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import {
   AGENDA_EVENT_SELECT_COLUMNS,
   agendaCalendarDays,
+  selectAgendaCalendarDay,
+  shiftAgendaMonth,
   agendaDateKey,
   agendaDateTimeToIso,
   agendaEventSlotForDay,
@@ -10,6 +12,7 @@ import {
   groupAgendaEventsByDays,
   agendaPeriodBounds,
   agendaWeekDays,
+  selectAgendaWeekDay,
   buildAgendaEventPayload,
   filterAgendaEvents,
 } from '../lib/agenda-calendar-data.ts'
@@ -52,6 +55,27 @@ test('a projeção dos eventos inclui company_id exigido pela leitura com escopo
   assert.ok(AGENDA_EVENT_SELECT_COLUMNS.split(',').includes('company_id'))
   const projectedRows = [event(), event({ id: 'foreign', company_id: 'company-b' })]
   assert.deepEqual(scopeAgendaEvents(projectedRows, admin), [projectedRows[0]])
+})
+
+test('seleção mensal aceita apenas datas exibidas e agrupa dias vazios e eventos entre meses', () => {
+  const days = agendaCalendarDays('2026-12')
+  const acrossMonths = event({
+    starts_at: agendaDateTimeToIso('2026-11-30', '23:30'),
+    ends_at: agendaDateTimeToIso('2026-12-01', '01:00'),
+  })
+  const grouped = groupAgendaEventsByDays([acrossMonths, acrossMonths], days)
+
+  assert.ok(days.includes('2026-12-15'))
+  assert.equal(selectAgendaCalendarDay('2026-12-15', days), '2026-12-15')
+  assert.equal(selectAgendaCalendarDay('2026-10-30', days), null)
+  assert.equal(grouped['2026-11-30'].length, 1)
+  assert.equal(grouped['2026-12-01'].length, 1)
+  assert.equal(grouped['2026-12-15'].length, 0, 'dia sem evento permanece vazio')
+})
+
+test('navegação mensal parte do dia selecionado e limita o dia ao mês de destino', () => {
+  assert.deepEqual(shiftAgendaMonth('2026-12', '2026-12-05', 1), { month: '2027-01', day: '2027-01-05' })
+  assert.deepEqual(shiftAgendaMonth('2026-03', '2026-03-31', -1), { month: '2026-02', day: '2026-02-28' })
 })
 
 test('os limites de mês, semana e dia usam o mesmo período local exibido', () => {
@@ -105,6 +129,22 @@ test('eventos atravessando meia-noite, semanas e meses aparecem uma vez em cada 
   })
   const monthGroups = groupAgendaEventsByDays([acrossMonths], ['2026-10-31', '2026-11-01'])
   assert.deepEqual(Object.entries(monthGroups).map(([day, rows]) => [day, rows.length]), [['2026-10-31', 1], ['2026-11-01', 1]])
+})
+
+test('seleção semanal aceita somente um dos sete dias exibidos e agrupa eventos sem duplicar', () => {
+  const days = agendaWeekDays('2026-11-22')
+  const overnight = event({
+    starts_at: agendaDateTimeToIso('2026-11-21', '23:00'),
+    ends_at: agendaDateTimeToIso('2026-11-22', '02:00'),
+  })
+  const grouped = groupAgendaEventsByDays([overnight, overnight], days)
+
+  assert.deepEqual(days, ['2026-11-22', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28'])
+  assert.equal(selectAgendaWeekDay('2026-11-22', days), '2026-11-22', 'domingo selecionável')
+  assert.equal(selectAgendaWeekDay('2026-11-28', days), '2026-11-28', 'sábado selecionável')
+  assert.equal(selectAgendaWeekDay('2026-11-21', days), null, 'data fora da semana rejeitada')
+  assert.deepEqual(Object.values(grouped).map((events) => events.length), [1, 0, 0, 0, 0, 0, 0])
+  assert.equal(grouped['2026-11-22'][0].id, overnight.id, 'evento iniciado no dia anterior aparece no domingo')
 })
 
 test('evento de dia inteiro cobre as datas inicial e final sem duplicar dentro do mesmo dia', () => {
