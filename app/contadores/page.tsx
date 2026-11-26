@@ -1,15 +1,16 @@
 import Link from 'next/link'
 import { AccountantForm, type AccountantFormValues } from '@/components/accountant-form'
-import { AccountantImportWorkspace } from '@/components/accountant-import-workspace'
+import { AccountantImportLauncher } from '@/components/accountant-import-launcher'
 import { PageHeader } from '@/components/ui'
 import { hasAccountantRelationshipSchema, hasCompleteAccountantSchema } from '@/lib/customer-schema'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { messageForAccountantRelationship } from '@/lib/whatsapp-messages'
 import { resolveTenantContext, TenantContextError } from '@/lib/tenant/context'
 import { formatAccountantDocument } from '@/lib/accountant-documents'
+import { getAccountantPagination, parseAccountantPage, summarizeAccountantRelationships } from '@/lib/accountant-pagination.mjs'
 import styles from './accountants.module.css'
 
-type Params = Promise<{ edit?: string; notice?: string; relationship?: string }>
+type Params = Promise<{ edit?: string; notice?: string; relationship?: string; page?: string }>
 const notices: Record<string, string> = { created: 'Contabilidade cadastrada.', updated: 'Cadastro da contabilidade atualizado.', 'not-found': 'A contabilidade não existe ou não pertence a esta empresa.', invalid: 'Confira o tipo e o nome informado.', 'tax-required': 'CNPJ obrigatório para pessoa jurídica.', 'tax-invalid': 'CPF/CNPJ inválido.', 'email-invalid': 'E-mail inválido.', duplicate: 'Já existe uma contabilidade cadastrada com este documento.', 'save-error': 'Não foi possível salvar. Confira o schema e as políticas administrativas.' }
 const phoneForWhatsApp = (value: string) => {
   let digits = value.replace(/\D/g, '')
@@ -44,18 +45,49 @@ export default async function AccountantsPage({ searchParams }: { searchParams: 
     detailsReady ? 'trade_name,contact_name,mobile_phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state' : '',
     relationshipReady ? 'relationship_type' : '',
   ].filter(Boolean).join(',')
-  const { data: accountantRows, error } = await supabase.from('accountants')
-    .select(columns).eq('company_id', tenant.companyId).order('name')
-  const allAccountants = (accountantRows ?? []) as unknown as AccountantFormValues[]
   const relationship = relationshipReady && ['lead', 'partner', 'unclassified', 'all'].includes(params.relationship ?? '') ? params.relationship! : relationshipReady ? 'lead' : 'all'
-  const accountants = relationship === 'all' ? allAccountants : relationship === 'unclassified'
-    ? allAccountants.filter(item => !item.relationship_type)
-    : allAccountants.filter(item => item.relationship_type === relationship)
-  const editing = params.edit ? allAccountants.find(item => item.id === params.edit) : null
+  const requestedPage = parseAccountantPage(params.page)
+  const loadRelationshipSummary = async () => {
+    const rows: Array<{ relationship_type?: string | null }> = []
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await supabase.from('accountants')
+        .select(relationshipReady ? 'relationship_type' : 'id')
+        .eq('company_id', tenant.companyId)
+        .order('id')
+        .range(from, from + 999)
+      if (error) return { rows: [], error }
+      const batch = (data ?? []) as Array<{ relationship_type?: string | null }>
+      rows.push(...batch)
+      if (batch.length < 1000) return { rows, error: null }
+    }
+  }
+  const summaryPromise = loadRelationshipSummary()
+  const buildListQuery = () => {
+    let query = supabase.from('accountants').select(columns).eq('company_id', tenant.companyId)
+    if (relationshipReady && relationship !== 'all') {
+      query = relationship === 'unclassified' ? query.is('relationship_type', null) : query.eq('relationship_type', relationship)
+    }
+    return query.order('name').order('id')
+  }
+  const loadPage = (from: number) => buildListQuery().range(from, from + 49)
+  const firstPagePromise = requestedPage === 1 ? loadPage(0) : Promise.resolve(null)
+  const editingPromise = params.edit
+    ? supabase.from('accountants').select(columns).eq('company_id', tenant.companyId).eq('id', params.edit).maybeSingle()
+    : Promise.resolve({ data: null, error: null })
+  const [summaryResult, firstPageResult, editingResult] = await Promise.all([summaryPromise, firstPagePromise, editingPromise])
+  const summaryError = summaryResult.error
+  const counts = summarizeAccountantRelationships(summaryResult.rows, relationshipReady)
+  const totalCount = counts[relationship as keyof typeof counts]
+  const pagination = getAccountantPagination(requestedPage, totalCount)
+  const pageResult = firstPageResult ?? await loadPage(pagination.from)
+  const accountantRows = pageResult.data
+  const error = summaryError ?? pageResult.error ?? null
+  const accountants = (accountantRows ?? []) as unknown as AccountantFormValues[]
+  const editing = editingResult.data as unknown as AccountantFormValues | null
   const initial = editing as unknown as AccountantFormValues | null
-  const leadCount = allAccountants.filter(item => item.relationship_type === 'lead').length
-  const partnerCount = allAccountants.filter(item => item.relationship_type === 'partner').length
-  const unclassifiedCount = allAccountants.filter(item => !item.relationship_type).length
+  const leadCount = counts.lead
+  const partnerCount = counts.partner
+  const unclassifiedCount = counts.unclassified
 
   return (
     <div className={styles.page}>
@@ -75,18 +107,18 @@ export default async function AccountantsPage({ searchParams }: { searchParams: 
       {error && <p role="alert" className={`${styles.notice} ${styles.noticeDanger}`}>Cadastro de contabilidades indisponível. Confirme a migration inicial e as permissões administrativas.</p>}
       {!detailsReady && <p className={`${styles.notice} ${styles.noticeWarning}`}>Campos de contato e endereço completo aguardam a migration complementar local. Nenhum SQL foi executado.</p>}
       {!relationshipReady && <p className={`${styles.notice} ${styles.noticeWarning}`}>As abas Leads e Parceiros e as mensagens por relacionamento serão liberadas após aplicar manualmente a migration de classificação. Os cadastros existentes permanecem preservados.</p>}
-      <AccountantImportWorkspace detailsReady={detailsReady} relationshipReady={relationshipReady} />
+      <AccountantImportLauncher detailsReady={detailsReady} relationshipReady={relationshipReady} />
 
       {!error && (
         <>
           <section className={styles.panel}>
             <div className={styles.panelHeader}>
               <h2>Contabilidades cadastradas</h2>
-              <span>{accountants.length} registros</span>
+              <span>{pagination.firstRecord}–{pagination.lastRecord} de {totalCount} registros</span>
             </div>
             <nav aria-label="Filtrar contabilidades por relacionamento" className={styles.filters}>
               {[
-                { id: 'lead', label: `Leads (${leadCount})` }, { id: 'partner', label: `Parceiros (${partnerCount})` }, { id: 'unclassified', label: `Sem classificação (${unclassifiedCount})` }, { id: 'all', label: `Todos (${allAccountants.length})` },
+                { id: 'lead', label: `Leads (${leadCount})` }, { id: 'partner', label: `Parceiros (${partnerCount})` }, { id: 'unclassified', label: `Sem classificação (${unclassifiedCount})` }, { id: 'all', label: `Todos (${counts.all})` },
               ].map(view => (
                 <Link
                   key={view.id}
@@ -112,8 +144,8 @@ export default async function AccountantsPage({ searchParams }: { searchParams: 
                     <path d="M16 3.13a4 4 0 0 1 0 7.75" />
                   </svg>
                 </div>
-                <p className="text-xs font-medium text-ink">{allAccountants.length === 0 ? 'Nenhuma contabilidade cadastrada.' : 'Nenhuma contabilidade nesta aba.'}</p>
-                <p className="mt-0.5 text-[11px] text-muted">{allAccountants.length === 0 ? 'Cadastre um contador ou escritório para começar.' : 'Não há registros para o filtro selecionado.'}</p>
+                  <p className="text-xs font-medium text-ink">{counts.all === 0 ? 'Nenhuma contabilidade cadastrada.' : 'Nenhuma contabilidade nesta aba.'}</p>
+                  <p className="mt-0.5 text-[11px] text-muted">{counts.all === 0 ? 'Cadastre um contador ou escritório para começar.' : 'Não há registros para o filtro selecionado.'}</p>
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -175,6 +207,13 @@ export default async function AccountantsPage({ searchParams }: { searchParams: 
                 </table>
               </div>
             )}
+            {!error && pagination.totalPages > 1 && <nav aria-label="Paginação de contabilidades" className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-sm">
+              <span className="text-muted">Página {pagination.page} de {pagination.totalPages}</span>
+              <div className="flex gap-2">
+                {pagination.page > 1 && <Link className="btn-base btn-secondary btn-sm" href={`/contadores?relationship=${relationship}&page=${pagination.page - 1}`}>Anterior</Link>}
+                {pagination.page < pagination.totalPages && <Link className="btn-base btn-secondary btn-sm" href={`/contadores?relationship=${relationship}&page=${pagination.page + 1}`}>Próxima</Link>}
+              </div>
+            </nav>}
           </section>
 
           <section id="cadastro" className={`${styles.formPanel} mt-3`}>

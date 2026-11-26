@@ -36,11 +36,12 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   const metricEnd = new Date()
   const metricStart = new Date(metricEnd.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString()
   const metricEndIso = metricEnd.toISOString()
+  const reuseDefaultTotal = status === 'all' && !term && !requestedProductCode
   // The customer RLS predicate also grants a current open opportunity owner;
   // filtering only customers.seller_id here would incorrectly drop that path.
   const customerMetricQuery = () => supabase.from('customers').select('id', { count: 'exact', head: true }).eq('company_id', companyId)
   const customerMetricsPromise = Promise.all([
-    customerMetricQuery(),
+    reuseDefaultTotal ? Promise.resolve(null) : customerMetricQuery(),
     customerMetricQuery().eq('status', 'active'),
     customerMetricQuery().eq('status', 'inactive'),
     customerMetricQuery().gte('created_at', metricStart).lte('created_at', metricEndIso),
@@ -72,26 +73,44 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
     : null
   const listFilters = { companyId, status, searchFilter, productScope }
   const productRelation = productScope ? ',customer_products!inner(product_id,company_id)' : ''
-  let countQuery = supabase.from('customers').select(`id,people!inner(id)${productRelation}`, { count: 'exact', head: true })
+  const countRelations = `${searchFilter ? ',people!inner(id)' : ''}${productRelation}`
+  let countQuery = supabase.from('customers').select(`id${countRelations}`, { count: 'exact', head: true })
   countQuery = applyCustomerListFilters(countQuery, listFilters)
-  const countResult = productError || invalidProduct
+  const countPromise = productError || invalidProduct
     ? { count: 0, error: productError }
-    : await countQuery
+    : countQuery
+  const requestedPage = parseCustomerPage(params.page)
+  const buildCustomerQuery = () => {
+    let customerQuery = supabase.from('customers')
+      .select(`id,person_id,status,since,people!inner(id,kind,name,trade_name,tax_id,email,phone,mobile_phone,whatsapp)${productRelation}`)
+      .order('created_at', { ascending: false })
+    customerQuery = applyCustomerListFilters(customerQuery, listFilters)
+    return customerQuery
+  }
+  // The common first page does not depend on the count result. Fetch both in
+  // parallel; only out-of-range later pages need a second, corrected read.
+  const initialPagePromise = requestedPage === 1 && !productError && !invalidProduct
+    ? buildCustomerQuery().range(0, 24)
+    : Promise.resolve(null)
+  const [countResult, initialPageResult, customerMetrics] = await Promise.all([
+    countPromise,
+    initialPagePromise,
+    customerMetricsPromise,
+  ])
   const { count, error: countError } = countResult
 
   const totalCount = countError ? 0 : count ?? 0
-  const [allCustomersMetric, activeCustomersMetric, inactiveCustomersMetric, newCustomersMetric] = await customerMetricsPromise
+  const [separateTotalMetric, activeCustomersMetric, inactiveCustomersMetric, newCustomersMetric] = customerMetrics
+  const allCustomersMetric = reuseDefaultTotal ? countResult : separateTotalMetric ?? countResult
   const metricValue = (result: { count: number | null; error: unknown }) => result.error ? '—' : (result.count ?? 0).toLocaleString('pt-BR')
-  const pagination = getCustomerPagination(parseCustomerPage(params.page), totalCount)
-  let customerQuery = supabase.from('customers')
-    .select(`id,person_id,status,since,people!inner(id,kind,name,trade_name,tax_id,email,phone,mobile_phone,whatsapp)${productRelation}`)
-    .order('created_at', { ascending: false })
-  customerQuery = applyCustomerListFilters(customerQuery, listFilters)
+  const pagination = getCustomerPagination(requestedPage, totalCount)
   const customerResult = countError
     ? { data: null, error: countError }
     : productError || invalidProduct
       ? { data: [], error: productError }
-      : await customerQuery.range(pagination.from, pagination.to)
+      : initialPageResult && pagination.page === 1
+        ? initialPageResult
+        : await buildCustomerQuery().range(pagination.from, pagination.to)
   const { data: customerData, error: queryError } = customerResult
   const customerError = Boolean(productError || countError || queryError)
   const customers = (customerData ?? []) as unknown as CustomerRow[]

@@ -46,13 +46,18 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
   const tab = visibleTabs.some(([key]) => key === query.tab) ? query.tab! : 'overview'
   const { companyId } = tenant
   const db = supabase as any
-  const [{ data: customer, error }, schemaReady, accountantDetailsReady, businessActivityReady, historicalImportReady, clicksignReady] = await Promise.all([
+  const needsCustomerSchema = ['data', 'fiscal', 'accountant', 'activities'].includes(tab)
+  const needsOverview = tab === 'overview'
+  const needsAccountant = tab === 'accountant' && actor.isAdministrator
+  const needsContracts = tab === 'contracts' && actor.isAdministrator
+  const [{ data: customer, error }, schemaReady, accountantDetailsReady, businessActivityReady, historicalImportReady, clicksignReady, customerProductSchemaReady] = await Promise.all([
     supabase.from('customers').select('*,people(*)').eq('company_id', companyId).eq('id', id).maybeSingle(),
-    hasCompleteCustomerSchema(supabase),
-    hasCompleteAccountantSchema(supabase),
-    hasBusinessActivitySchema(supabase),
-    hasHistoricalCustomerImportSchema(supabase),
-    hasClicksignContractSchema(supabase),
+    needsCustomerSchema ? hasCompleteCustomerSchema(supabase) : Promise.resolve(false),
+    needsAccountant ? hasCompleteAccountantSchema(supabase) : Promise.resolve(false),
+    tab === 'fiscal' ? hasBusinessActivitySchema(supabase) : Promise.resolve(false),
+    needsOverview ? hasHistoricalCustomerImportSchema(supabase) : Promise.resolve(false),
+    needsContracts ? hasClicksignContractSchema(supabase) : Promise.resolve(false),
+    needsOverview ? hasCustomerProductSchema(supabase) : Promise.resolve(false),
   ])
   if (error || !customer) notFound()
   const person = (Array.isArray(customer.people) ? customer.people[0] : customer.people) as {
@@ -64,35 +69,72 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
     business_activity?: string | null;
   }
 
-  const customerProductSchemaReady = await hasCustomerProductSchema(supabase)
-  const { data: customerProductRows } = customerProductSchemaReady && actor.isAdministrator
-    ? await supabase.from('customer_products').select('product_id,products(name)').eq('company_id', companyId).eq('customer_id', id)
-    : { data: [] }
-  const contractedProducts = ((customerProductRows ?? []) as unknown as CustomerProductDisplayRow[]).map(row => ({ name: Array.isArray(row.products) ? row.products[0]?.name : row.products?.name }))
-
-  const [{ data: activities }, { data: opportunities }, { data: proposals }, { data: documents }, { data: contracts }] = await Promise.all([
-    supabase.from('activities').select('id,kind,title,details,due_at,completed_at,created_at').eq('company_id', companyId).eq('person_id', customer.person_id).order('created_at', { ascending: false }).limit(100),
-    supabase.from('opportunities').select('id,title,status,estimated_value,expected_close_date,stage_id').eq('company_id', companyId).eq('person_id', customer.person_id).order('created_at', { ascending: false }).limit(100),
-    supabase.from('proposals').select('id,proposal_number,status,current_version,valid_until').eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(100),
-    actor.isAdministrator ? supabase.from('customer_documents').select('id,name,category,description,original_file_name,mime_type,file_size,uploaded_by_email,created_at,updated_at').eq('company_id', companyId).eq('customer_id', id).is('deleted_at', null).order('created_at', { ascending: false }).limit(200) : Promise.resolve({ data: [] }),
-    actor.isAdministrator ? db.from('customer_contracts').select(clicksignReady ? 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id,clicksign_envelope_id,clicksign_status' : 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id').eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(200) : Promise.resolve({ data: [] }),
+  const customerProductsPromise = customerProductSchemaReady && actor.isAdministrator
+    ? supabase.from('customer_products').select('product_id,products(name)').eq('company_id', companyId).eq('customer_id', id)
+    : Promise.resolve({ data: [] })
+  const needsHistory = needsOverview || tab === 'activities'
+  const needsOpportunities = needsHistory || tab === 'opportunities'
+  const activityColumns = needsOverview ? 'id,kind,title,created_at' : 'id,kind,title,details,due_at,completed_at,created_at'
+  const opportunityColumns = tab === 'opportunities' ? 'id,title,status,estimated_value,expected_close_date,stage_id' : 'id'
+  const proposalColumns = needsOverview ? 'id' : 'id,proposal_number,status,current_version,valid_until'
+  const [customerProductResult, activityResult, opportunityResult, proposalResult, documentResult, contractResult, sellerResult, accountantResult, accountantListResult, customerSellerResult] = await Promise.all([
+    customerProductsPromise,
+    needsHistory
+      ? supabase.from('activities').select(activityColumns).eq('company_id', companyId).eq('person_id', customer.person_id).order('created_at', { ascending: false }).limit(100)
+      : Promise.resolve({ data: [] }),
+    needsOpportunities
+      ? db.from('opportunities').select(opportunityColumns).eq('company_id', companyId).eq('person_id', customer.person_id).order('created_at', { ascending: false }).limit(100)
+      : Promise.resolve({ data: [] }),
+    needsOverview || tab === 'proposals'
+      ? db.from('proposals').select(proposalColumns).eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(100)
+      : Promise.resolve({ data: [] }),
+    tab === 'documents' && actor.isAdministrator
+      ? supabase.from('customer_documents').select('id,name,category,description,original_file_name,mime_type,file_size,uploaded_by_email,created_at,updated_at').eq('company_id', companyId).eq('customer_id', id).is('deleted_at', null).order('created_at', { ascending: false }).limit(200)
+      : Promise.resolve({ data: [] }),
+    needsContracts
+      ? db.from('customer_contracts').select(clicksignReady ? 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id,clicksign_envelope_id,clicksign_status' : 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id').eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(200)
+      : Promise.resolve({ data: [] }),
+    needsContracts
+      ? supabase.from('sellers').select('id,name').eq('company_id', companyId).eq('active', true).order('name')
+      : Promise.resolve({ data: [] }),
+    needsAccountant && schemaReady && customer.accountant_id
+      ? supabase.from('accountants').select(accountantDetailsReady ? 'id,kind,name,trade_name,tax_id,contact_name,email,phone,mobile_phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state,active' : 'id,name,email,phone,active').eq('id', customer.accountant_id).eq('company_id', companyId).maybeSingle()
+      : Promise.resolve({ data: null }),
+    needsAccountant && schemaReady
+      ? supabase.from('accountants').select(accountantDetailsReady ? 'id,kind,name,trade_name,tax_id,contact_name,email,phone,mobile_phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state,active' : 'id,name,email,phone,active').eq('company_id', companyId).order('name')
+      : Promise.resolve({ data: [] }),
+    needsAccountant && schemaReady && customer.seller_id
+      ? supabase.from('sellers').select('name').eq('id', customer.seller_id).eq('company_id', companyId).maybeSingle()
+      : Promise.resolve({ data: null }),
   ])
+  const customerProductRows = customerProductResult.data
+  const activities = (activityResult.data ?? []) as unknown as Array<{ id: string; kind: string; title: string; details?: string | null; due_at?: string | null; completed_at?: string | null; created_at: string }>
+  const opportunities = (opportunityResult.data ?? []) as Array<{ id: string; title?: string; status?: string; estimated_value?: number | null; expected_close_date?: string | null; stage_id?: string | null }>
+  const proposals = (proposalResult.data ?? []) as Array<{ id: string; proposal_number?: string; status?: string; current_version?: number; valid_until?: string | null }>
+  const documents = (documentResult.data ?? []) as Array<Record<string, any>>
+  const contracts = (contractResult.data ?? []) as Array<Record<string, any>>
+  const sellers = (sellerResult.data ?? []) as Array<{ id: string; name: string }>
+  const accountantRow = accountantResult.data
+  const accountantRows = accountantListResult.data
+  const customerSeller = customerSellerResult.data
+  const contractedProducts = ((customerProductRows ?? []) as unknown as CustomerProductDisplayRow[]).map(row => ({ name: Array.isArray(row.products) ? row.products[0]?.name : row.products?.name }))
   const opportunityIds = (opportunities ?? []).map(item => item.id)
-  const { data: events } = opportunityIds.length ? await supabase.from('opportunity_events').select('id,opportunity_id,event_type,note,created_at').eq('company_id', companyId).in('opportunity_id', opportunityIds).order('created_at', { ascending: false }).limit(100) : { data: [] }
   const stageIds = [...new Set((opportunities ?? []).map(item => item.stage_id))]
-  const { data: stages } = stageIds.length ? await supabase.from('pipeline_stages').select('id,name').in('id', stageIds) : { data: [] }
+  const contractIds = (contracts ?? []).map(item => item.id)
+  const [{ data: events }, { data: stages }, { data: contractHistory }] = await Promise.all([
+    needsHistory && opportunityIds.length
+      ? supabase.from('opportunity_events').select('id,opportunity_id,event_type,note,created_at').eq('company_id', companyId).in('opportunity_id', opportunityIds).order('created_at', { ascending: false }).limit(100)
+      : Promise.resolve({ data: [] }),
+    tab === 'opportunities' && stageIds.length
+      ? supabase.from('pipeline_stages').select('id,name').in('id', stageIds)
+      : Promise.resolve({ data: [] }),
+    needsContracts && contractIds.length
+      ? supabase.from('customer_contract_status_history').select('id,contract_id,previous_status,new_status,note,changed_by_email,changed_at').eq('company_id', companyId).in('contract_id', contractIds).order('changed_at', { ascending: false }).limit(300)
+      : Promise.resolve({ data: [] }),
+  ])
   const stageNames = new Map((stages ?? []).map(stage => [stage.id, stage.name]))
-  const contractIds = (contracts ?? []).map((item: { id: string }) => item.id)
-  const { data: contractHistory } = contractIds.length ? await supabase.from('customer_contract_status_history').select('id,contract_id,previous_status,new_status,note,changed_by_email,changed_at').eq('company_id', companyId).in('contract_id', contractIds).order('changed_at', { ascending: false }).limit(300) : { data: [] }
-  const { data: sellers } = actor.isAdministrator ? await supabase.from('sellers').select('id,name').eq('company_id', companyId).eq('active', true).order('name') : { data: [] }
   const sellerNames = new Map((sellers ?? []).map(seller => [seller.id, seller.name]))
   const accountantId = schemaReady ? customer.accountant_id as string | null : null
-  const accountantColumns = accountantDetailsReady ? 'id,kind,name,trade_name,tax_id,contact_name,email,phone,mobile_phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state,active' : 'id,name,email,phone,active'
-  const [{ data: accountantRow }, { data: accountantRows }, { data: customerSeller }] = await Promise.all([
-    actor.isAdministrator && accountantId ? supabase.from('accountants').select(accountantColumns).eq('id', accountantId).eq('company_id', companyId).maybeSingle() : Promise.resolve({ data: null }),
-    actor.isAdministrator && schemaReady ? supabase.from('accountants').select(accountantColumns).eq('company_id', companyId).order('name') : Promise.resolve({ data: [] }),
-    actor.isAdministrator && schemaReady && customer.seller_id ? supabase.from('sellers').select('name').eq('id', customer.seller_id).eq('company_id', companyId).maybeSingle() : Promise.resolve({ data: null }),
-  ])
   const accountant = accountantRow as unknown as Record<string, any> | null
   const accountants = (accountantRows ?? []) as unknown as Record<string, any>[]
   const history = [

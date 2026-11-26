@@ -3,10 +3,9 @@
 import { useMemo, useState } from 'react'
 import { validCpf, validCnpj } from '@/lib/crm-validation'
 import { findDuplicateAccountantRows, getAccountantImportColumns, type AccountantImportRow } from '@/lib/accountant-import-core.mjs'
-import { parseAccountantWorkbook } from '@/lib/accountant-import-file.mjs'
 import { checkAccountantImportDuplicates, importAccountantBatch, type AccountantImportResult } from '@/app/contadores/import-actions'
 
-type Props = { detailsReady: boolean; relationshipReady: boolean }
+export type AccountantImportWorkspaceProps = { detailsReady: boolean; relationshipReady: boolean }
 type PreviewRow = AccountantImportRow & { existingName?: string }
 type Mode = 'ignore' | 'update'
 const MAX_ROWS = 2000
@@ -15,7 +14,7 @@ function emptyRow(rowNumber: number, message: string): PreviewRow {
   return { rowNumber, fields: { kind: '', name: '', tax_id: null, email: null, phone: null, notes: null, active: true, trade_name: null, contact_name: null, mobile_phone: null, whatsapp: null, postal_code: null, address_line: null, address_number: null, address_extra: null, district: null, city: null, state: null, relationship_type: null }, errors: [message] }
 }
 
-export function AccountantImportWorkspace({ detailsReady, relationshipReady }: Props) {
+export function AccountantImportWorkspace({ detailsReady, relationshipReady }: AccountantImportWorkspaceProps) {
   const [rows, setRows] = useState<PreviewRow[]>([])
   const [mode, setMode] = useState<Mode>('ignore')
   const [busy, setBusy] = useState(false)
@@ -33,6 +32,7 @@ export function AccountantImportWorkspace({ detailsReady, relationshipReady }: P
     if (!file) return
     setBusy(true)
     try {
+      const { parseAccountantWorkbook } = await import('@/lib/accountant-import-file.mjs')
       const { sheetName, rows: parsed } = parseAccountantWorkbook(new Uint8Array(await file.arrayBuffer()), file.name, allowedColumns, MAX_ROWS)
       for (const row of parsed) {
         if (row.fields.tax_id && !(row.fields.kind === 'individual' ? validCpf(row.fields.tax_id) : validCnpj(row.fields.tax_id))) row.errors.push('CPF/CNPJ inválido.')

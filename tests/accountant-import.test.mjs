@@ -124,6 +124,25 @@ test('template route itself requires administrator context and does not cache a 
   assert.match(route, /Instruções/)
 })
 
+test('Excel parser and import workspace are loaded only after the user opens the import flow', async () => {
+  const [page, launcher, workspace, modelRoute] = await Promise.all([
+    read('../app/contadores/page.tsx'),
+    read('../components/accountant-import-launcher.tsx'),
+    read('../components/accountant-import-workspace.tsx'),
+    read('../app/api/contadores/modelo/route.ts'),
+  ])
+  assert.match(page, /AccountantImportLauncher/)
+  assert.doesNotMatch(page, /import\s*\{\s*AccountantImportWorkspace\s*\}/)
+  assert.match(launcher, /dynamic\(/)
+  assert.match(launcher, /import\('\.\/accountant-import-workspace'\)/)
+  assert.match(launcher, /!open\s*\?/)
+  assert.match(workspace, /await import\('\@\/lib\/accountant-import-file\.mjs'\)/)
+  assert.doesNotMatch(workspace, /import\s*\{\s*parseAccountantWorkbook\s*\}/)
+  assert.doesNotMatch(page, /fetch\(['"]\/api\/contadores\/modelo/)
+  assert.match(modelRoute, /hasCompleteAccountantSchema/)
+  assert.match(modelRoute, /hasAccountantRelationshipSchema/)
+})
+
 test('dashboard loads product data alongside seller setup and parallelizes independent chunks', async () => {
   const dashboard = await read('../app/page.tsx')
   assert.match(dashboard, /const \[sellerBase,sellerRulesResult,productResult\]=await Promise\.all/)
