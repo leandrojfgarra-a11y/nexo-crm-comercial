@@ -5,11 +5,11 @@ import { ConfirmSubmit } from '@/components/confirm-submit'
 import { ClicksignControls } from '@/components/clicksign-controls'
 import { Card, PageHeader, Panel } from '@/components/ui'
 import { DOCUMENT_CATEGORIES, DOCUMENT_CATEGORY_LABELS, isUuid } from '@/lib/customer-files'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { formatAccountantDocument } from '@/lib/accountant-documents'
 import { uniqueDisplayPhoneNumbers } from '@/lib/customer-overview'
 import { hasBusinessActivitySchema, hasClicksignContractSchema, hasCompleteAccountantSchema, hasCompleteCustomerSchema, hasCustomerProductSchema, hasHistoricalCustomerImportSchema } from '@/lib/customer-schema'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
 import styles from '../customer-detail.module.css'
 
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string; notice?: string; file?: string; category?: string }> }
@@ -39,13 +39,15 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
   const { id } = await params
   if (!isUuid(id)) notFound()
   const query = await searchParams
-  const tab = tabs.some(([key]) => key === query.tab) ? query.tab! : 'overview'
   const category = DOCUMENT_CATEGORIES.includes(query.category as typeof DOCUMENT_CATEGORIES[number]) ? query.category : 'all'
-  const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const supabase = await createClient()
+  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
+  const visibleTabs = actor.isAdministrator ? tabs : tabs.filter(([key]) => !['accountant', 'documents', 'contracts'].includes(key))
+  const tab = visibleTabs.some(([key]) => key === query.tab) ? query.tab! : 'overview'
+  const { companyId } = tenant
   const db = supabase as any
   const [{ data: customer, error }, schemaReady, accountantDetailsReady, businessActivityReady, historicalImportReady, clicksignReady] = await Promise.all([
-    supabase.from('customers').select('*,people(*)').eq('id', id).eq('company_id', companyId).maybeSingle(),
+    supabase.from('customers').select('*,people(*)').eq('company_id', companyId).eq('id', id).maybeSingle(),
     hasCompleteCustomerSchema(supabase),
     hasCompleteAccountantSchema(supabase),
     hasBusinessActivitySchema(supabase),
@@ -63,7 +65,7 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
   }
 
   const customerProductSchemaReady = await hasCustomerProductSchema(supabase)
-  const { data: customerProductRows } = customerProductSchemaReady
+  const { data: customerProductRows } = customerProductSchemaReady && actor.isAdministrator
     ? await supabase.from('customer_products').select('product_id,products(name)').eq('company_id', companyId).eq('customer_id', id)
     : { data: [] }
   const contractedProducts = ((customerProductRows ?? []) as unknown as CustomerProductDisplayRow[]).map(row => ({ name: Array.isArray(row.products) ? row.products[0]?.name : row.products?.name }))
@@ -72,8 +74,8 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
     supabase.from('activities').select('id,kind,title,details,due_at,completed_at,created_at').eq('company_id', companyId).eq('person_id', customer.person_id).order('created_at', { ascending: false }).limit(100),
     supabase.from('opportunities').select('id,title,status,estimated_value,expected_close_date,stage_id').eq('company_id', companyId).eq('person_id', customer.person_id).order('created_at', { ascending: false }).limit(100),
     supabase.from('proposals').select('id,proposal_number,status,current_version,valid_until').eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(100),
-    supabase.from('customer_documents').select('id,name,category,description,original_file_name,mime_type,file_size,uploaded_by_email,created_at,updated_at').eq('company_id', companyId).eq('customer_id', id).is('deleted_at', null).order('created_at', { ascending: false }).limit(200),
-    db.from('customer_contracts').select(clicksignReady ? 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id,clicksign_envelope_id,clicksign_status' : 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id').eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(200),
+    actor.isAdministrator ? supabase.from('customer_documents').select('id,name,category,description,original_file_name,mime_type,file_size,uploaded_by_email,created_at,updated_at').eq('company_id', companyId).eq('customer_id', id).is('deleted_at', null).order('created_at', { ascending: false }).limit(200) : Promise.resolve({ data: [] }),
+    actor.isAdministrator ? db.from('customer_contracts').select(clicksignReady ? 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id,clicksign_envelope_id,clicksign_status' : 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id').eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(200) : Promise.resolve({ data: [] }),
   ])
   const opportunityIds = (opportunities ?? []).map(item => item.id)
   const { data: events } = opportunityIds.length ? await supabase.from('opportunity_events').select('id,opportunity_id,event_type,note,created_at').eq('company_id', companyId).in('opportunity_id', opportunityIds).order('created_at', { ascending: false }).limit(100) : { data: [] }
@@ -82,14 +84,14 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
   const stageNames = new Map((stages ?? []).map(stage => [stage.id, stage.name]))
   const contractIds = (contracts ?? []).map((item: { id: string }) => item.id)
   const { data: contractHistory } = contractIds.length ? await supabase.from('customer_contract_status_history').select('id,contract_id,previous_status,new_status,note,changed_by_email,changed_at').eq('company_id', companyId).in('contract_id', contractIds).order('changed_at', { ascending: false }).limit(300) : { data: [] }
-  const { data: sellers } = await supabase.from('sellers').select('id,name').eq('company_id', companyId).eq('active', true).order('name')
+  const { data: sellers } = actor.isAdministrator ? await supabase.from('sellers').select('id,name').eq('company_id', companyId).eq('active', true).order('name') : { data: [] }
   const sellerNames = new Map((sellers ?? []).map(seller => [seller.id, seller.name]))
   const accountantId = schemaReady ? customer.accountant_id as string | null : null
   const accountantColumns = accountantDetailsReady ? 'id,kind,name,trade_name,tax_id,contact_name,email,phone,mobile_phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state,active' : 'id,name,email,phone,active'
   const [{ data: accountantRow }, { data: accountantRows }, { data: customerSeller }] = await Promise.all([
-    accountantId ? supabase.from('accountants').select(accountantColumns).eq('id', accountantId).eq('company_id', companyId).maybeSingle() : Promise.resolve({ data: null }),
-    schemaReady ? supabase.from('accountants').select(accountantColumns).eq('company_id', companyId).order('name') : Promise.resolve({ data: [] }),
-    schemaReady && customer.seller_id ? supabase.from('sellers').select('name').eq('id', customer.seller_id).eq('company_id', companyId).maybeSingle() : Promise.resolve({ data: null }),
+    actor.isAdministrator && accountantId ? supabase.from('accountants').select(accountantColumns).eq('id', accountantId).eq('company_id', companyId).maybeSingle() : Promise.resolve({ data: null }),
+    actor.isAdministrator && schemaReady ? supabase.from('accountants').select(accountantColumns).eq('company_id', companyId).order('name') : Promise.resolve({ data: [] }),
+    actor.isAdministrator && schemaReady && customer.seller_id ? supabase.from('sellers').select('name').eq('id', customer.seller_id).eq('company_id', companyId).maybeSingle() : Promise.resolve({ data: null }),
   ])
   const accountant = accountantRow as unknown as Record<string, any> | null
   const accountants = (accountantRows ?? []) as unknown as Record<string, any>[]
@@ -106,12 +108,12 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
 
   return <div className={styles.customerDetail}>
     <Link href="/clientes" className="mb-5 inline-block text-sm font-semibold text-blue">← Voltar para clientes</Link>
-    <PageHeader eyebrow="Relacionamento · Ficha 360°" title={person.name} subtitle={person.trade_name ? `${person.trade_name} · ${person.kind === 'individual' ? 'Pessoa física' : 'Pessoa jurídica'}` : person.kind === 'individual' ? 'Pessoa física' : 'Pessoa jurídica'} action="Editar cadastro" href={`/clientes/${id}/editar`} />
+    <PageHeader eyebrow="Relacionamento · Ficha 360°" title={person.name} subtitle={person.trade_name ? `${person.trade_name} · ${person.kind === 'individual' ? 'Pessoa física' : 'Pessoa jurídica'}` : person.kind === 'individual' ? 'Pessoa física' : 'Pessoa jurídica'} {...(actor.isAdministrator ? { action: 'Editar cadastro', href: `/clientes/${id}/editar` } : {})} />
     {query.notice?.startsWith('customer-') && <Notice success={query.notice !== 'customer-products-error'}>{query.notice === 'customer-products-error' ? 'Cliente salvo, mas não foi possível salvar os produtos contratados. Revise o catálogo e tente novamente.' : query.notice.includes('schema-pending') ? 'Cadastro salvo com os campos disponíveis. A migration complementar ainda é necessária para gravar todos os campos fiscais e vínculos.' : query.notice === 'customer-created' ? 'Cliente cadastrado com sucesso.' : 'Cadastro atualizado com sucesso.'}</Notice>}
     {generalNotice && <Notice success>{generalNotice}</Notice>}
     {fileNotice && <Notice success={successFiles.has(query.file ?? '')}>{fileNotice}</Notice>}
     <nav aria-label="Abas da ficha do cliente" className="customer-detail-tabs mb-5 flex gap-1.5 overflow-x-auto border-b border-slate-200 pb-2">
-      {tabs.map(([key, title]) => <Link key={key} href={`/clientes/${id}?tab=${key}#${key}`} aria-current={tab === key ? 'page' : undefined} className={`crm-tab shrink-0 rounded-lg px-3 py-2 text-sm font-semibold ${tab === key ? 'crm-tab-active' : 'crm-tab-inactive'}`}>{title}</Link>)}
+      {visibleTabs.map(([key, title]) => <Link key={key} href={`/clientes/${id}?tab=${key}#${key}`} aria-current={tab === key ? 'page' : undefined} className={`crm-tab shrink-0 rounded-lg px-3 py-2 text-sm font-semibold ${tab === key ? 'crm-tab-active' : 'crm-tab-inactive'}`}>{title}</Link>)}
     </nav>
 
     {tab === 'overview' && <>
@@ -126,7 +128,7 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
 
     {tab === 'accountant' && <div id="accountant" className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(280px,0.7fr)]"><Panel title="Contador / escritório"><div className="grid gap-4 p-5 sm:grid-cols-2"><Info label="Nome / razão social" value={accountant?.name} /><Info label="Nome fantasia" value={accountant?.trade_name} /><Info label="Contato responsável" value={accountant?.contact_name} /><Info label="Telefone" value={accountant?.phone} /><Info label="Celular" value={accountant?.mobile_phone} /><Info label="WhatsApp" value={accountant?.whatsapp} /><Info label="E-mail" value={accountant?.email} /><Info label="CPF/CNPJ" value={accountant?.tax_id} /><Info label="Endereço" value={accountant ? [accountant.address_line,accountant.address_number,accountant.address_extra,accountant.district,accountant.city,accountant.state,accountant.postal_code].filter(Boolean).join(', ') : null} /><Info label="Situação" value={accountant ? (accountant.active ? 'Ativo' : 'Inativo') : null} /><Info label="Vendedor responsável" value={customerSeller?.name} /><Info label="Origem do cliente" value={schemaReady ? customer.source : null} />{accountant && <Link href={`/contadores?edit=${accountant.id}#cadastro`} className="font-semibold text-blue hover:underline sm:col-span-2">Abrir cadastro central da contabilidade</Link>}{!accountantDetailsReady && schemaReady && <p className="text-sm text-amber-800 sm:col-span-2">Contato e endereço completos dependem da migration complementar de contabilidades.</p>}{!schemaReady && <p className="text-sm text-muted sm:col-span-2">Cadastro e vínculo dependem da migration complementar de clientes.</p>}{schemaReady && !accountant && <p className="text-sm text-muted sm:col-span-2">Nenhuma contabilidade vinculada.</p>}</div></Panel><Panel title="Vincular contabilidade"><form action={saveCustomerAccountant} className="grid gap-3 p-5"><input type="hidden" name="customer_id" value={id}/><label className="grid gap-1 text-sm font-medium">Contabilidade<select name="accountant_id" defaultValue={accountantId ?? ''} disabled={!schemaReady} className={input}><option value="">Sem vínculo</option>{(accountants ?? []).map(item=><option key={item.id} value={item.id}>{item.name}{item.trade_name ? ` · ${item.trade_name}` : ''}{!item.active ? ' (inativa)' : ''}</option>)}</select></label><button disabled={!schemaReady} className="w-fit rounded-lg bg-blue px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">Salvar vínculo</button>{query.notice === 'accountant-link-updated' && <p role="status" className="text-sm text-emerald-800">Vínculo atualizado.</p>}{query.notice === 'accountant-link-error' && <p role="alert" className="text-sm text-red-700">Não foi possível atualizar o vínculo.</p>}</form></Panel></div>}
 
-    {tab === 'activities' && <div className={`${styles.customerActivities} grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(280px,0.8fr)_minmax(0,1.2fr)]`}><Panel title="Registrar contato ou atividade"><div className="p-4"><form action={addCustomerActivity} className="grid gap-2.5"><input type="hidden" name="customer_id" value={id} /><label className="grid gap-1 text-sm font-medium">Tipo<select name="kind" className={input}><option value="call">Ligação</option><option value="message">WhatsApp / mensagem</option><option value="meeting">Reunião</option><option value="task">Tarefa</option><option value="note">Observação</option></select></label><label className="grid gap-1 text-sm font-medium">Título<input name="title" required minLength={2} className={input} /></label><label className="grid gap-1 text-sm font-medium">Detalhes<textarea name="details" rows={2} className={input} /></label><button className="w-fit rounded-lg bg-blue px-3 py-2 text-xs font-semibold text-white">Registrar atividade</button></form></div></Panel><Panel title="Histórico comercial" aside="Mais recente primeiro"><ol className="divide-y divide-slate-100">{history.map(item => <li key={`${item.source}-${item.id}`} className={styles.activityEntry}><p className="text-xs text-muted">{new Date(item.created_at).toLocaleString('pt-BR')} · {item.source === 'activity' ? activityKinds[item.kind] ?? item.kind : 'Movimentação comercial'}</p><p className="mt-1 font-semibold">{item.title}</p>{item.details && <p className="mt-1 whitespace-pre-wrap text-sm text-muted">{item.details}</p>}</li>)}{history.length === 0 && <li className={styles.activityEmpty}>Sem atividades ou movimentações registradas.</li>}</ol></Panel></div>}
+    {tab === 'activities' && <div className={`${styles.customerActivities} grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(280px,0.8fr)_minmax(0,1.2fr)]`}>{(actor.isAdministrator || customer.seller_id === actor.sellerId) && <Panel title="Registrar contato ou atividade"><div className="p-4"><form action={addCustomerActivity} className="grid gap-2.5"><input type="hidden" name="customer_id" value={id} /><label className="grid gap-1 text-sm font-medium">Tipo<select name="kind" className={input}><option value="call">Ligação</option><option value="message">WhatsApp / mensagem</option><option value="meeting">Reunião</option><option value="task">Tarefa</option><option value="note">Observação</option></select></label><label className="grid gap-1 text-sm font-medium">Título<input name="title" required minLength={2} className={input} /></label><label className="grid gap-1 text-sm font-medium">Detalhes<textarea name="details" rows={2} className={input} /></label><button className="w-fit rounded-lg bg-blue px-3 py-2 text-xs font-semibold text-white">Registrar atividade</button></form></div></Panel>}<Panel title="Histórico comercial" aside="Mais recente primeiro"><ol className="divide-y divide-slate-100">{history.map(item => <li key={`${item.source}-${item.id}`} className={styles.activityEntry}><p className="text-xs text-muted">{new Date(item.created_at).toLocaleString('pt-BR')} · {item.source === 'activity' ? activityKinds[item.kind] ?? item.kind : 'Movimentação comercial'}</p><p className="mt-1 font-semibold">{item.title}</p>{item.details && <p className="mt-1 whitespace-pre-wrap text-sm text-muted">{item.details}</p>}</li>)}{history.length === 0 && <li className={styles.activityEmpty}>Sem atividades ou movimentações registradas.</li>}</ol></Panel></div>}
 
     {tab === 'opportunities' && <Panel title="Oportunidades relacionadas">{!opportunities?.length ? <p className="p-5 text-sm text-muted">Nenhuma oportunidade vinculada.</p> : <div className="divide-y divide-slate-100">{opportunities.map(item => <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 p-5"><div><p className="font-semibold">{item.title}</p><p className="text-sm text-muted">{stageNames.get(item.stage_id) ?? item.status} · {item.expected_close_date ?? 'Sem previsão'}</p></div><p className="text-sm font-semibold">{item.estimated_value == null ? '—' : Number(item.estimated_value).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p></div>)}</div>}</Panel>}
 

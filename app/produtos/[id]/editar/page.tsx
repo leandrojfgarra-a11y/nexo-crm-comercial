@@ -3,13 +3,17 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { ProductForm, type ProductCatalogItem } from '@/components/product-catalog'
 import { PageHeader } from '@/components/ui'
 import { hasProductCatalogSchema } from '@/lib/product-catalog'
-import { resolveTenantContext, TenantContextError } from '@/lib/tenant/context'
+import { resolveAdministrativeCommercialActor } from '@/lib/tenant/commercial-authorization.server'
+import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
+import { TenantContextError } from '@/lib/tenant/context'
 
 export default async function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
   const supabase = await createAdminClient()
-  let tenant: Awaited<ReturnType<typeof resolveTenantContext>>
+  let tenant: Awaited<ReturnType<typeof resolveAdministrativeCommercialActor>>['tenant']
   try {
-    tenant = await resolveTenantContext(supabase)
+    const context = await resolveAdministrativeCommercialActor(supabase)
+    assertAdministrativeOperation(context.actor)
+    tenant = context.tenant
   } catch (error) {
     if (!(error instanceof TenantContextError)) throw error
     return <p role="alert" className="msg-base msg-danger">{error.message} A edição não foi aberta.</p>
@@ -33,20 +37,20 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
   }
 
   return (
-    <div>
-      <div className="mb-6 flex items-center justify-between">
-        <Link href="/produtos" className="inline-flex items-center gap-2 text-sm font-semibold text-blue hover:underline">
+    <div className="ui-compact mx-auto w-full form-container-desktop">
+      <div className="mb-2">
+        <Link href="/produtos" className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue hover:underline">
           ← Voltar para produtos
         </Link>
       </div>
-      {!schemaReady && <p role="alert" className="msg-base mt-4 msg-warning">O catálogo está em modo de leitura. Aplique manualmente a migration 202610310006 antes de gravar os novos campos comerciais.</p>}
-      <section className="card-base p-5 mb-6">
-        <div className="mb-4">
-          <h1 className="text-2xl font-bold text-slate-800 mb-1">Editar produto ou serviço</h1>
-          <p className="text-sm text-muted">Atualize as informações comerciais do item selecionado.</p>
-        </div>
-        <ProductForm initial={product as ProductCatalogItem} schemaReady={schemaReady} />
-      </section>
+      <PageHeader
+        compact
+        eyebrow="Catálogo comercial"
+        title="Editar produto ou serviço"
+        subtitle="Atualize as informações comerciais do item selecionado."
+      />
+      {!schemaReady && <p role="alert" className="msg-base mb-3 msg-warning">O catálogo está em modo de leitura. Aplique manualmente a migration 202610310006 antes de gravar os novos campos comerciais.</p>}
+      <ProductForm initial={product as ProductCatalogItem} schemaReady={schemaReady} />
     </div>
   )
 }

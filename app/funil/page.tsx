@@ -1,19 +1,21 @@
 import Link from 'next/link'
 import { FunnelBoard, type FunnelCardView, type FunnelEventView, type FunnelOption, type FunnelStageView, type FunnelSubjectOption } from '@/components/funnel-board'
 import { PageHeader, Panel, table, th, td } from '@/components/ui'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { hasOpportunityCommercialProfileSchema, hasSalesFunnelSchema, SALES_FUNNEL_PIPELINE_ID, SALES_FUNNEL_STAGES } from '@/lib/sales-funnel'
 import { hasBusinessActivitySchema, hasCompleteAccountantSchema, hasCompleteCustomerSchema } from '@/lib/customer-schema'
 import { hasProductCatalogSchema } from '@/lib/product-catalog'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { applyCommercialReadScope } from '@/lib/tenant/commercial-authorization'
 import { loadPeopleByIds } from '@/lib/people-lookup'
 
 type SearchParams = Promise<{ q?: string; seller?: string; notice?: string }>
 
 export default async function FunnelPage({ searchParams }: { searchParams: SearchParams }) {
   const params = await searchParams
-  const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const supabase = await createClient()
+  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
+  const companyId = tenant.companyId
   const ready = await hasSalesFunnelSchema(supabase)
   const profileReady = ready && await hasOpportunityCommercialProfileSchema(supabase)
   const customerSchemaReady = await hasCompleteCustomerSchema(supabase)
@@ -30,12 +32,13 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
   let dataErrorMessage = ''
 
   if (ready) {
+    const productSource = actor.isAdministrator ? supabase.from('products') : (supabase as any).from('seller_active_products')
     const [stageResult, leadResult, opportunityResult, sellerResult, productResult, customerResult] = await Promise.all([
       supabase.from('pipeline_stages').select('id,name,position,is_won').eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('active', true).order('position'),
-      supabase.from('leads').select('id,person_id,status,seller_id,interest_product_id,notes,created_at').eq('company_id', companyId).order('created_at', { ascending: false }).limit(500),
-      supabase.from('opportunities').select(profileReady ? 'id,person_id,lead_id,customer_id,seller_id,product_id,title,installation_value,monthly_value,opened_at,expected_close_date,notes,stage_id,status,created_at,converted_at,monthly_due_day,implementation_owner,installation_date,training_date,trainings_needed,invoice_limit,system_version,nfce_version,mdfe_version,technical_notes,contract_status,boleto_delivery_method,installation_fee_status,installation_fee_payment_method,installation_fee_paid_at' : 'id,person_id,lead_id,customer_id,seller_id,product_id,title,installation_value,monthly_value,opened_at,expected_close_date,notes,stage_id,status,created_at').eq('company_id', companyId).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).order('created_at', { ascending: false }).limit(1000),
+      applyCommercialReadScope(supabase.from('leads').select('id,person_id,status,seller_id,interest_product_id,notes,created_at'), actor).order('created_at', { ascending: false }).limit(500),
+      applyCommercialReadScope(supabase.from('opportunities').select(profileReady ? 'id,person_id,lead_id,customer_id,seller_id,product_id,title,installation_value,monthly_value,opened_at,expected_close_date,notes,stage_id,status,created_at,converted_at,monthly_due_day,implementation_owner,installation_date,training_date,trainings_needed,invoice_limit,system_version,nfce_version,mdfe_version,technical_notes,contract_status,boleto_delivery_method,installation_fee_status,installation_fee_payment_method,installation_fee_paid_at' : 'id,person_id,lead_id,customer_id,seller_id,product_id,title,installation_value,monthly_value,opened_at,expected_close_date,notes,stage_id,status,created_at'), actor).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).order('created_at', { ascending: false }).limit(1000),
       supabase.from('sellers').select('id,name,active').eq('company_id', companyId).order('name'),
-      supabase.from('products').select(productCatalogReady ? 'id,name,active,kind,default_installation_value,default_monthly_value' : 'id,name,active').eq('company_id', companyId).order('name'),
+      productSource.select(productCatalogReady ? 'id,name,active,kind,default_installation_value,default_monthly_value' : 'id,name,active').eq('company_id', companyId).order('name'),
       supabase.from('customers').select(customerSchemaReady ? 'id,person_id,status,accountant_id' : 'id,person_id,status').eq('company_id', companyId).order('created_at', { ascending: false }).limit(1000),
     ])
     stages = (stageResult.data ?? []) as FunnelStageView[]
@@ -51,7 +54,9 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
       const customerRows = (customerResult.data ?? []) as any[]
       const sellerRows = sellerResult.data ?? []
       const productRows = (productResult.data ?? []) as any[]
-      activeSellerRows = sellerRows.filter(item => item.active).map(item => ({ id: item.id, name: item.name }))
+      activeSellerRows = actor.isAdministrator
+        ? sellerRows.filter(item => item.active).map(item => ({ id: item.id, name: item.name }))
+        : [{ id: actor.sellerId!, name: 'Minha carteira' }]
       products = (productRows as any[]).filter(item => item.active).map(item => ({
         id: item.id, name: item.name, kind: item.kind,
         defaultInstallationValue: item.default_installation_value == null ? null : Number(item.default_installation_value),

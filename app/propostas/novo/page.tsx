@@ -1,19 +1,29 @@
 import Link from 'next/link'
 import { ProposalsWorkspace, type ProposalCustomer, type ProposalOpportunity, type ProposalProduct } from '@/components/proposal-editor'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { hasProductCatalogSchema } from '@/lib/product-catalog'
 import { hasProposalBrandingSchema, hasProposalPricingSchema } from '@/lib/proposal-schema'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveAdministrativeCommercialActor, resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
 
 export default async function NewProposalPage() {
-  const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const session = await createClient()
+  const { tenant: sessionTenant, actor: sessionActor } = await resolveCommercialModuleActor(session)
+  const supabase = sessionActor.isAdministrator ? await createAdminClient() : session
+  const { tenant, actor } = sessionActor.isAdministrator
+    ? await resolveAdministrativeCommercialActor(supabase)
+    : { tenant: sessionTenant, actor: sessionActor }
+  if (actor.isAdministrator) assertAdministrativeOperation(actor)
+  const { companyId } = tenant
   const db = supabase as any
   const [productPricingReady, proposalPricingReady, proposalTemplateReady] = await Promise.all([hasProductCatalogSchema(supabase), hasProposalPricingSchema(supabase), hasProposalBrandingSchema(supabase)])
   const [customersResult, opportunitiesResult, productsResult] = await Promise.all([
     supabase.from('customers').select('id,person_id,status').eq('company_id', companyId).eq('status', 'active').order('created_at', { ascending: false }).limit(1000),
     supabase.from('opportunities').select('id,person_id,title,status').eq('company_id', companyId).eq('status', 'open').order('updated_at', { ascending: false }).limit(1000),
-    db.from('products').select(productPricingReady ? 'id,name,kind,description,reference_price,default_installation_value,default_monthly_value,active' : 'id,name,kind,description,reference_price,active').eq('company_id', companyId).eq('active', true).order('name').limit(2000),
+    actor.isAdministrator
+      ? db.from('products').select(productPricingReady ? 'id,name,kind,description,reference_price,default_installation_value,default_monthly_value,active' : 'id,name,kind,description,reference_price,active').eq('company_id', companyId).eq('active', true).order('name').limit(2000)
+      : db.from('seller_active_products').select('id,name,kind,description,reference_price,default_installation_value,default_monthly_value,active').eq('company_id', companyId).order('name').limit(2000),
   ])
 
   const customerRows = customersResult.data ?? []

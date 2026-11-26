@@ -3,7 +3,7 @@
 import { useMemo, useState, useTransition, type FormEvent } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { saveProduct, setProductActive } from '@/app/produtos/actions'
+import { deleteProduct, saveProduct, setProductActive } from '@/app/produtos/actions'
 import { table, th, td } from '@/components/ui'
 
 export type ProductCatalogItem = {
@@ -18,12 +18,10 @@ const money = (value: number | string | null | undefined) => value == null || va
   ? '—'
   : Number(value).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 
-const statusColors: Record<string, string> = { active: 'bg-emerald-50 text-emerald-800', inactive: 'bg-slate-100 text-slate-700' }
-
 // ============================================================
 // Listagem de produtos
 // ============================================================
-export function ProductCatalog({ products, schemaReady, loadError }: { products: ProductCatalogItem[]; schemaReady: boolean; loadError: string | null }) {
+export function ProductCatalog({ products, schemaReady, loadError, readOnly = false }: { products: ProductCatalogItem[]; schemaReady: boolean; loadError: string | null; readOnly?: boolean }) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
   const [message, setMessage] = useState('')
@@ -47,74 +45,102 @@ export function ProductCatalog({ products, schemaReady, loadError }: { products:
     })
   }
 
-  const input = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15'
-  const label = 'flex flex-col gap-1 text-sm font-medium text-ink'
-  const section = 'card-base p-5'
+  function remove(item: ProductCatalogItem) {
+    setMessage(''); setMessageOk(null)
+    const confirmed = window.confirm(`Confirmar exclusão definitiva de "${item.name}"?\n\nEsta ação não pode ser desfeita. A exclusão só será concluída se o item não possuir vínculos.`)
+    if (!confirmed) return
+    startTransition(async () => {
+      const result = await deleteProduct(item.id)
+      setMessage(result.message); setMessageOk(result.ok)
+      if (result.ok) router.refresh()
+    })
+  }
+
+  const field = 'flex flex-col gap-1'
+  const labelText = 'compact-label'
+  const inputBase = 'w-full rounded-md px-2.5 py-2 text-[13px]'
 
   return (
-    <div className="space-y-5">
+    <div className="ui-compact space-y-3">
       {loadError && <p role="alert" className="msg-base msg-danger">{loadError}</p>}
-      {message && <p role={messageOk ? 'status' : 'alert'} className={`msg-base ${messageOk ? 'msg-success' : 'msg-danger'}`}>{message}</p>}
+      {message && <p role={messageOk ? 'status' : 'alert'} aria-live="polite" className={`msg-base ${messageOk ? 'msg-success' : 'msg-danger'}`}>{message}</p>}
 
       {/* Listagem */}
-      <section className={section}>
-        <div className="grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
-          <div className={label + ' sm:col-span-2 lg:col-span-2 xl:col-span-4'}>
-            <label>Pesquisar</label>
-            <input value={search} onChange={event => setSearch(event.target.value)} placeholder="Nome, código, categoria ou descrição" className={input} />
+      <section className="card-base overflow-hidden">
+        <div className="border-b p-3 sm:p-4 [border-color:var(--border)]">
+          <div className="flex flex-col gap-0.5 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Catálogo</h2>
+              <p className="mt-0.5 text-xs text-muted">Pesquise, filtre e gerencie produtos e serviços.</p>
+            </div>
+            <p className="text-xs text-muted">
+              <span className="font-semibold text-ink">{visible.length}</span> de {products.length} {products.length === 1 ? 'item' : 'itens'}
+            </p>
           </div>
-          <div className={label + ' sm:col-span-1 lg:col-span-1 xl:col-span-1'}>
-            <label>Tipo</label>
-            <select value={typeFilter} onChange={event => setTypeFilter(event.target.value)} className={input}>
-              <option value="all">Todos</option>
-              <option value="product">Produto</option>
-              <option value="service">Serviço</option>
-              <option value="certificate">Certificado digital</option>
-            </select>
-          </div>
-          <div className={label + ' sm:col-span-1 lg:col-span-1 xl:col-span-1'}>
-            <label>Status</label>
-            <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)} className={input}>
-              <option value="all">Todos</option>
-              <option value="true">Ativos</option>
-              <option value="false">Inativos</option>
-            </select>
-          </div>
-          <div className="flex items-end gap-2 sm:col-span-1 lg:col-span-1 xl:col-span-2">
-            <button type="button" className="btn-base btn-secondary btn-sm">Limpar</button>
+          <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-12">
+            <label className={`${field} sm:col-span-2 lg:col-span-2 xl:col-span-5`}>
+              <span className={labelText}>Pesquisar</span>
+              <input value={search} onChange={event => setSearch(event.target.value)} placeholder="Nome, código, categoria ou descrição" className={inputBase} aria-label="Pesquisar produtos e serviços" />
+            </label>
+            <label className={`${field} sm:col-span-1 lg:col-span-1 xl:col-span-2`}>
+              <span className={labelText}>Tipo</span>
+              <select value={typeFilter} onChange={event => setTypeFilter(event.target.value)} className={inputBase} aria-label="Filtrar por tipo">
+                <option value="all">Todos</option>
+                <option value="product">Produto</option>
+                <option value="service">Serviço</option>
+                <option value="certificate">Certificado digital</option>
+              </select>
+            </label>
+            <label className={`${field} sm:col-span-1 lg:col-span-1 xl:col-span-2`}>
+              <span className={labelText}>Status</span>
+              <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)} className={inputBase} aria-label="Filtrar por status">
+                <option value="all">Todos</option>
+                <option value="true">Ativos</option>
+                <option value="false">Inativos</option>
+              </select>
+            </label>
+            <div className="flex items-end sm:col-span-2 lg:col-span-4 xl:col-span-3">
+              <button type="button" className="btn-base btn-secondary btn-sm w-full sm:w-auto">Limpar</button>
+            </div>
           </div>
         </div>
         <div className="overflow-x-auto">
-          <table className={`${table} w-full min-w-[900px]`}>
+          <table className={`${table} min-w-[900px]`}>
             <thead>
-              <tr>{['Nome / código','Tipo / categoria','Instalação','Mensalidade','Preço avulso','Custo padrão','Status','Ações'].map(label => <th key={label} className={th}>{label}</th>)}</tr>
+              <tr>{['Nome / código','Tipo / categoria','Instalação','Mensalidade','Preço avulso','Custo padrão','Status','Ações'].map(column => <th key={column} className={th}>{column}</th>)}</tr>
             </thead>
             <tbody>
               {visible.length ? visible.map(item => (
-                <tr key={item.id} className="border-t border-slate-100 hover:bg-slate-50/50 transition-colors">
-                  <td className={`${td} font-semibold`}>
-                    <p className="font-semibold line-clamp-1">{item.name}</p>
-                    <p className="text-xs text-muted line-clamp-1">{item.internal_code || 'Sem código'}</p>
+                <tr key={item.id} className="border-t transition-colors [border-color:var(--border)] hover:[background-color:var(--surface-hover)]">
+                  <td className={td}>
+                    <p className="font-semibold text-ink line-clamp-1 text-[13px]">{item.name}</p>
+                    <p className="mt-0 text-[11px] text-muted line-clamp-1">{item.internal_code || 'Sem código'}</p>
                   </td>
                   <td className={td}>
-                    <p className="text-sm font-medium">{kindLabels[item.kind]}</p>
-                    <p className="text-xs text-muted line-clamp-1">{item.commercial_category || 'Sem categoria'}</p>
+                    <p className="text-xs font-medium text-ink">{kindLabels[item.kind]}</p>
+                    <p className="mt-0 text-[11px] text-muted line-clamp-1">{item.commercial_category || 'Sem categoria'}</p>
                   </td>
-                  <td className={td}>{money(item.default_installation_value)}</td>
-                  <td className={td}>{money(item.default_monthly_value)}</td>
-                  <td className={td}>{money(item.reference_price)}</td>
-                  <td className={td}>{money(item.standard_cost)}</td>
+                  <td className={`${td} whitespace-nowrap text-right tabular-nums`}>{money(item.default_installation_value)}</td>
+                  <td className={`${td} whitespace-nowrap text-right tabular-nums`}>{money(item.default_monthly_value)}</td>
+                  <td className={`${td} whitespace-nowrap text-right tabular-nums`}>{money(item.reference_price)}</td>
+                  <td className={`${td} whitespace-nowrap text-right tabular-nums`}>{money(item.standard_cost)}</td>
                   <td className={td}>
-                    <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusColors[item.active ? 'active' : 'inactive']}`}>{item.active ? 'Ativo' : 'Inativo'}</span>
+                    <span className={`badge ${item.active ? 'badge-success' : 'badge-neutral'}`}>{item.active ? 'Ativo' : 'Inativo'}</span>
                   </td>
-                  <td className={`${td} crm-action-group flex flex-wrap gap-1`}>
-                    <Link href={`/produtos/${item.id}/editar`} className="btn-base btn-secondary btn-sm disabled:opacity-50">Editar</Link>
-                    <button type="button" disabled={pending || !schemaReady} onClick={() => toggle(item)} className="btn-base btn-ghost btn-sm disabled:opacity-50">{item.active ? 'Inativar' : 'Ativar'}</button>
+                  <td className={td}>
+                    <div className="crm-action-group flex flex-wrap gap-1">
+                      <Link href={`/produtos/${item.id}/editar`} className="btn-base btn-secondary btn-sm">Editar</Link>
+                      <button type="button" disabled={pending || !schemaReady} onClick={() => toggle(item)} className="btn-base btn-ghost btn-sm">{item.active ? 'Inativar' : 'Ativar'}</button>
+                      <button type="button" disabled={pending || !schemaReady} onClick={() => remove(item)} className="btn-base btn-danger btn-sm">Excluir</button>
+                    </div>
                   </td>
                 </tr>
               )) : (
                 <tr>
-                  <td colSpan={8} className={`${td} py-12 text-center text-sm text-muted`}>{products.length ? 'Nenhum item corresponde aos filtros.' : 'Nenhum produto ou serviço cadastrado.'}</td>
+                  <td colSpan={8} className="px-4 py-8 text-center">
+                    <p className="text-xs font-medium text-ink">{products.length ? 'Nenhum item corresponde aos filtros.' : 'Nenhum produto ou serviço cadastrado.'}</p>
+                    <p className="mt-0.5 text-[11px] text-muted">{products.length ? 'Ajuste a pesquisa ou os filtros para ampliar os resultados.' : 'Cadastre o primeiro item para exibi-lo no catálogo.'}</p>
+                  </td>
                 </tr>
               )}
             </tbody>
@@ -155,74 +181,111 @@ export function ProductForm({ initial = {}, schemaReady }: { initial?: Partial<P
     })
   }
 
-  const input = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15'
-  const label = 'flex flex-col gap-1 text-sm font-medium text-ink'
+  const field = 'flex flex-col gap-0.5 sm:gap-1'
+  const labelText = 'compact-label'
+  const inputBase = 'w-full rounded-md px-2 py-1.5 text-xs sm:text-[13px]'
+  const hint = 'compact-hint'
+  const section = 'card-base p-3 sm:p-4'
+  const sectionHead = 'mb-2.5 border-b pb-2 [border-color:var(--border)]'
+  const sectionTitle = 'text-sm font-semibold text-ink'
+  const sectionDesc = 'mt-0.5 text-xs text-muted'
+  const requiredMark = <span className="ml-0.5 text-blue" aria-hidden="true">*</span>
 
   return (
-    <form key={data.id ?? 'new'} onSubmit={submit} className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+    <form key={data.id ?? 'new'} onSubmit={submit} className="ui-compact space-y-3">
       {data.id && <input type="hidden" name="id" value={data.id} />}
-      <label className={label}>
-        Nome do produto ou serviço<span className="text-blue ml-0.5" aria-hidden="true">*</span>
-        <input name="name" required minLength={2} maxLength={180} defaultValue={data.name ?? ''} className={input} aria-label="Nome do produto ou serviço" />
-      </label>
-      <label className={label}>
-        Código interno
-        <input name="internalCode" maxLength={60} defaultValue={data.internal_code ?? ''} className={input} aria-label="Código interno" />
-        <p className="text-xs text-muted mt-1">Código interno de identificação (opcional).</p>
-      </label>
-      <label className={label}>
-        Tipo
-        <select name="kind" defaultValue={data.kind ?? 'product'} className={input} aria-label="Tipo de item">
-          <option value="product">Produto</option>
-          <option value="service">Serviço</option>
-          <option value="certificate">Certificado digital</option>
-        </select>
-      </label>
-      <label className={label}>
-        Categoria comercial
-        <input name="commercialCategory" maxLength={100} defaultValue={data.commercial_category ?? ''} className={input} aria-label="Categoria comercial" />
-        <p className="text-xs text-muted mt-1">Categoria para agrupamento comercial (opcional).</p>
-      </label>
-      <label className={label}>
-        Modalidade de cobrança
-        <select name="billingMode" defaultValue={data.billing_mode ?? 'custom'} className={input} aria-label="Modalidade de cobrança">
-          <option value="single">Única</option>
-          <option value="monthly">Mensal</option>
-          <option value="custom">Personalizada</option>
-        </select>
-      </label>
-      <label className={label}>
-        Valor padrão de instalação (R$)
-        <input name="installationValue" inputMode="decimal" placeholder="0,00" defaultValue={data.default_installation_value ?? ''} className={input} aria-label="Valor de instalação" />
-        <p className="text-xs text-muted mt-1">Valor único de instalação/implementação (opcional).</p>
-      </label>
-      <label className={label}>
-        Valor padrão de mensalidade (R$)
-        <input name="monthlyValue" inputMode="decimal" placeholder="0,00" defaultValue={data.default_monthly_value ?? ''} className={input} aria-label="Valor da mensalidade" />
-        <p className="text-xs text-muted mt-1">Valor recorrente mensal (opcional).</p>
-      </label>
-      <label className={label}>
-        Preço de venda avulsa (R$)
-        <input name="salePrice" inputMode="decimal" placeholder="0,00" defaultValue={data.reference_price ?? ''} className={input} aria-label="Preço de venda avulsa" />
-        <p className="text-xs text-muted mt-1">Preço de referência para venda avulsa (opcional).</p>
-      </label>
-      <label className={label}>
-        Custo padrão (R$)
-        <input name="standardCost" inputMode="decimal" placeholder="0,00" defaultValue={data.standard_cost ?? ''} className={input} aria-label="Custo padrão" />
-        <p className="text-xs text-muted mt-1">Custo padrão do item (opcional).</p>
-      </label>
-      <label className={`${label} sm:col-span-2 xl:col-span-3`}>
-        Descrição
-        <textarea name="description" maxLength={5000} rows={3} defaultValue={data.description ?? ''} className={input} aria-label="Descrição" />
-        <p className="text-xs text-muted mt-1">Descrição detalhada do produto ou serviço (opcional).</p>
-      </label>
-      <label className="flex items-center gap-2 text-sm font-medium sm:col-span-2 xl:col-span-3">
-        <input type="checkbox" name="active" value="true" defaultChecked={data.active ?? true} aria-label="Item ativo" />
-        Item ativo e disponível para novas negociações
-      </label>
-      <div className="flex flex-wrap items-center gap-3 sm:col-span-2 xl:col-span-3">
-        <button disabled={pending || !schemaReady} className="btn-base btn-primary btn-md disabled:opacity-50">{pending ? 'Salvando...' : data.id ? 'Salvar alterações' : 'Cadastrar item'}</button>
-        {!schemaReady && <span className="text-xs text-amber-800 mt-1 block">Gravação bloqueada até aplicar a migration 202610310006.</span>}
+      {message && <p role={messageOk ? 'status' : 'alert'} aria-live="polite" className={`msg-base mb-0 ${messageOk ? 'msg-success' : 'msg-danger'}`}>{message}</p>}
+
+      <section className={section} aria-labelledby="product-identificacao-title">
+        <div className={sectionHead}>
+          <h2 id="product-identificacao-title" className={sectionTitle}>Identificação</h2>
+          <p className={sectionDesc}>Dados principais e classificação comercial do item.</p>
+        </div>
+        <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+          <label className={`${field} sm:col-span-2 xl:col-span-1`}>
+            <span className={labelText}>Nome do produto ou serviço{requiredMark}</span>
+            <input name="name" required minLength={2} maxLength={180} defaultValue={data.name ?? ''} className={inputBase} aria-label="Nome do produto ou serviço" />
+          </label>
+          <label className={field}>
+            <span className={labelText}>Código interno</span>
+            <input name="internalCode" maxLength={60} defaultValue={data.internal_code ?? ''} className={inputBase} aria-label="Código interno" />
+            <span className={hint}>Código interno de identificação (opcional).</span>
+          </label>
+          <label className={field}>
+            <span className={labelText}>Tipo</span>
+            <select name="kind" defaultValue={data.kind ?? 'product'} className={inputBase} aria-label="Tipo de item">
+              <option value="product">Produto</option>
+              <option value="service">Serviço</option>
+              <option value="certificate">Certificado digital</option>
+            </select>
+          </label>
+          <label className={field}>
+            <span className={labelText}>Categoria comercial</span>
+            <input name="commercialCategory" maxLength={100} defaultValue={data.commercial_category ?? ''} className={inputBase} aria-label="Categoria comercial" />
+            <span className={hint}>Categoria para agrupamento comercial (opcional).</span>
+          </label>
+          <label className={field}>
+            <span className={labelText}>Modalidade de cobrança</span>
+            <select name="billingMode" defaultValue={data.billing_mode ?? 'custom'} className={inputBase} aria-label="Modalidade de cobrança">
+              <option value="single">Única</option>
+              <option value="monthly">Mensal</option>
+              <option value="custom">Personalizada</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section className={section} aria-labelledby="product-valores-title">
+        <div className={sectionHead}>
+          <h2 id="product-valores-title" className={sectionTitle}>Valores</h2>
+          <p className={sectionDesc}>Valores padrão para instalação, mensalidade, venda avulsa e custo. Informe em reais (ex.: 0,00).</p>
+        </div>
+        <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+          <label className={field}>
+            <span className={labelText}>Instalação (R$)</span>
+            <input name="installationValue" inputMode="decimal" placeholder="0,00" defaultValue={data.default_installation_value ?? ''} className={inputBase} aria-label="Valor de instalação" />
+            <span className={hint}>Valor único de instalação/implementação (opcional).</span>
+          </label>
+          <label className={field}>
+            <span className={labelText}>Mensalidade (R$)</span>
+            <input name="monthlyValue" inputMode="decimal" placeholder="0,00" defaultValue={data.default_monthly_value ?? ''} className={inputBase} aria-label="Valor da mensalidade" />
+            <span className={hint}>Valor recorrente mensal (opcional).</span>
+          </label>
+          <label className={field}>
+            <span className={labelText}>Venda avulsa (R$)</span>
+            <input name="salePrice" inputMode="decimal" placeholder="0,00" defaultValue={data.reference_price ?? ''} className={inputBase} aria-label="Preço de venda avulsa" />
+            <span className={hint}>Preço de referência para venda avulsa (opcional).</span>
+          </label>
+          <label className={field}>
+            <span className={labelText}>Custo padrão (R$)</span>
+            <input name="standardCost" inputMode="decimal" placeholder="0,00" defaultValue={data.standard_cost ?? ''} className={inputBase} aria-label="Custo padrão" />
+            <span className={hint}>Custo padrão do item (opcional).</span>
+          </label>
+        </div>
+      </section>
+
+      <section className={section} aria-labelledby="product-detalhes-title">
+        <div className={sectionHead}>
+          <h2 id="product-detalhes-title" className={sectionTitle}>Detalhes e disponibilidade</h2>
+          <p className={sectionDesc}>Descrição complementar e situação do item no catálogo.</p>
+        </div>
+        <div className="grid gap-2.5">
+          <label className={field}>
+            <span className={labelText}>Descrição</span>
+            <textarea name="description" maxLength={5000} rows={3} defaultValue={data.description ?? ''} className={inputBase} aria-label="Descrição" />
+            <span className={hint}>Descrição detalhada do produto ou serviço (opcional).</span>
+          </label>
+          <label className="group flex cursor-pointer items-start gap-2 rounded-md px-1 py-0.5 text-xs font-medium text-ink transition-colors hover:[background-color:var(--surface-hover)] sm:items-center">
+            <input type="checkbox" name="active" value="true" defaultChecked={data.active ?? true} className="mt-0.5 h-4 w-4 shrink-0 rounded border accent-[var(--color-blue)] [border-color:var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)] sm:mt-0" aria-label="Item ativo" />
+            <span className="leading-5">Item ativo e disponível para novas negociações</span>
+          </label>
+        </div>
+        {!schemaReady && <p className="msg-base mt-2.5 mb-0 msg-warning">Gravação bloqueada até aplicar a migration 202610310006.</p>}
+      </section>
+
+      <div className="flex flex-col-reverse gap-2 border-t pt-3 [border-color:var(--border)] sm:flex-row sm:items-center sm:justify-end">
+        <Link href="/produtos" className="btn-base btn-secondary btn-md w-full sm:w-auto">Cancelar</Link>
+        <button disabled={pending || !schemaReady} className="btn-base btn-primary btn-md w-full sm:w-auto">{pending ? 'Salvando...' : data.id ? 'Salvar alterações' : 'Cadastrar item'}</button>
       </div>
     </form>
   )

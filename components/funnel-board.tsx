@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, useTransition, type DragEvent, type FormEvent } from 'react'
+import { useOptimistic, useRef, useState, useTransition, type DragEvent, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { addOpportunityActivity, advanceLeadToFirstContact, closeOpportunity, moveOpportunity, saveOpportunity } from '@/app/oportunidades/actions'
 import type { OpportunityInput } from '@/app/oportunidades/actions'
@@ -61,17 +61,12 @@ export function FunnelBoard({ stages, cards, subjects, sellers, products, today,
   const suggestedValues = useRef<{ installation: string | null; monthly: string | null }>({ installation: null, monthly: null })
   const [closeCardId, setCloseCardId] = useState('')
   const [closeType, setCloseType] = useState<'lost' | 'rejected'>('lost')
-  const [selectedCard, setSelectedCard] = useState<FunnelCardView | null>(null)
-  const [stageOverrides, setStageOverrides] = useState<Record<string, string>>({})
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null)
+  const selectedCard = selectedCardId ? cards.find(card => card.id === selectedCardId) ?? null : null
+  const [displayedCards, setOptimisticStage] = useOptimistic(cards, (currentCards, update: { cardId: string; stageId: string }) =>
+    currentCards.map(card => card.id === update.cardId ? { ...card, stageId: update.stageId } : card),
+  )
   const [movingCardIds, setMovingCardIds] = useState<Set<string>>(() => new Set())
-  useEffect(() => {
-    if (selectedCard) setSelectedCard(cards.find(card => card.id === selectedCard.id) ?? null)
-  }, [cards, selectedCard?.id])
-  useEffect(() => {
-    setStageOverrides({})
-  }, [cards])
-
-  const displayedCards = cards.map(card => stageOverrides[card.id] ? { ...card, stageId: stageOverrides[card.id] } : card)
 
   const input = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15'
   const label = 'flex flex-col gap-1.5 text-sm font-medium text-ink'
@@ -203,34 +198,24 @@ export function FunnelBoard({ stages, cards, subjects, sellers, products, today,
     const previousStageId = card.stageId
     setMessage('')
     setMessageOk(null)
-    setStageOverrides(current => ({ ...current, [card.id]: toStageId }))
     setMovingCardIds(current => new Set(current).add(card.id))
-    void moveOpportunity(card.id, previousStageId, toStageId).then(result => {
-      if (!result.ok) {
-        setStageOverrides(current => {
-          if (current[card.id] !== toStageId) return current
-          const next = { ...current }
-          delete next[card.id]
+    startTransition(async () => {
+      setOptimisticStage({ cardId: card.id, stageId: toStageId })
+      try {
+        const result = await moveOpportunity(card.id, previousStageId, toStageId)
+        setMessage(result.message)
+        setMessageOk(result.ok)
+        if (result.ok) router.refresh()
+      } catch {
+        setMessage('Não foi possível mover o card. Confira a conexão e tente novamente.')
+        setMessageOk(false)
+      } finally {
+        setMovingCardIds(current => {
+          const next = new Set(current)
+          next.delete(card.id)
           return next
         })
       }
-      setMessage(result.message)
-      setMessageOk(result.ok)
-    }).catch(() => {
-      setStageOverrides(current => {
-        if (current[card.id] !== toStageId) return current
-        const next = { ...current }
-        delete next[card.id]
-        return next
-      })
-      setMessage('Não foi possível mover o card. Confira a conexão e tente novamente.')
-      setMessageOk(false)
-    }).finally(() => {
-      setMovingCardIds(current => {
-        const next = new Set(current)
-        next.delete(card.id)
-        return next
-      })
     })
   }
 
@@ -275,7 +260,7 @@ export function FunnelBoard({ stages, cards, subjects, sellers, products, today,
               <span aria-label={'Etapa ' + (stage.position + 1)} className="h-2.5 w-2.5 rounded-full ring-3 ring-white/60" style={{ backgroundColor: stageColor }} />
             </header>
             <div className="grid gap-1.5">
-              {column.map(card => { const waUrl = whatsappUrlForCard(card, stage.name); return <article key={card.id} tabIndex={0} onClick={event => { if (!(event.target as HTMLElement).closest('button,select,input,a,summary')) setSelectedCard(card) }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setSelectedCard(card) } }} draggable={card.status !== 'won'} onDragStart={event => event.dataTransfer.setData('text/plain', card.type === 'lead' ? 'lead:' + card.id : card.id)}
+              {column.map(card => { const waUrl = whatsappUrlForCard(card, stage.name); return <article key={card.id} tabIndex={0} onClick={event => { if (!(event.target as HTMLElement).closest('button,select,input,a,summary')) setSelectedCardId(card.id) }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setSelectedCardId(card.id) } }} draggable={card.status !== 'won'} onDragStart={event => event.dataTransfer.setData('text/plain', card.type === 'lead' ? 'lead:' + card.id : card.id)}
                 className="crm-kanban-card rounded-lg border border-slate-200 bg-white p-2 shadow-sm transition-shadow hover:shadow-md max-w-full">
                 <div className="mb-1.5 flex items-start justify-between gap-1.5">
                   <div className="min-w-0 flex-1"><p className="text-[9px] font-bold uppercase tracking-wide text-blue">{card.type === 'lead' ? 'Lead' : card.subjectType === 'customer' ? 'Cliente' : 'Oportunidade'}</p><h3 className="mt-0.5 text-sm font-bold break-words overflow-hidden max-h-[56px]">{card.subjectLabel}</h3></div>
@@ -298,7 +283,7 @@ export function FunnelBoard({ stages, cards, subjects, sellers, products, today,
                     </>
                   ) : (
                     <>
-                      <button type="button" disabled={pending} onClick={() => setSelectedCard(card)} className="btn-base btn-secondary btn-sm">Ficha</button>
+                      <button type="button" disabled={pending} onClick={() => setSelectedCardId(card.id)} className="btn-base btn-secondary btn-sm">Ficha</button>
                       <button type="button" disabled={pending} onClick={() => openEdit(card)} className="btn-base btn-secondary btn-sm">Editar</button>
                       {card.status === 'open' && (
                         <details className="relative inline-block">
@@ -582,9 +567,9 @@ export function FunnelBoard({ stages, cards, subjects, sellers, products, today,
       </section>
     </div>}
 
-    {selectedCard && <div className="fixed inset-0 z-40 bg-slate-950/45" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedCard(null) }}>
+    {selectedCard && <div className="fixed inset-0 z-40 bg-slate-950/45" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedCardId(null) }}>
       <section role="dialog" aria-modal="true" aria-labelledby="commercial-profile-title" className="commercial-profile-panel absolute inset-y-0 right-0 flex w-full max-w-[1500px] flex-col bg-surface text-ink shadow-2xl">
-        <header className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-slate-700"><div><p className="text-xs font-bold uppercase tracking-wide text-blue">Ficha comercial · {selectedCard.type === 'lead' ? 'Lead' : selectedCard.status === 'won' ? 'Concluído (WON)' : 'Oportunidade'}</p><h2 id="commercial-profile-title" className="text-xl font-bold">{selectedCard.subjectLabel}</h2></div><div className="flex gap-2">{selectedCard.type === 'opportunity' && <button type="button" disabled={!profileReady} onClick={() => { openEdit(selectedCard); setSelectedCard(null) }} className="rounded-lg bg-blue px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Editar ficha</button>}<button type="button" onClick={() => setSelectedCard(null)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm">Fechar</button></div></header>
+        <header className="flex shrink-0 items-center justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-slate-700"><div><p className="text-xs font-bold uppercase tracking-wide text-blue">Ficha comercial · {selectedCard.type === 'lead' ? 'Lead' : selectedCard.status === 'won' ? 'Concluído (WON)' : 'Oportunidade'}</p><h2 id="commercial-profile-title" className="text-xl font-bold">{selectedCard.subjectLabel}</h2></div><div className="flex gap-2">{selectedCard.type === 'opportunity' && <button type="button" disabled={!profileReady} onClick={() => { openEdit(selectedCard); setSelectedCardId(null) }} className="rounded-lg bg-blue px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Editar ficha</button>}<button type="button" onClick={() => setSelectedCardId(null)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm">Fechar</button></div></header>
         {!profileReady && selectedCard.type === 'opportunity' && <p role="alert" className="border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-900">A migration 202610310005 ainda não foi aplicada. A ficha está em modo de leitura e nenhuma gravação detalhada é permitida.</p>}
         <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1.05fr)_minmax(360px,.95fr)]">
           <div className="min-h-0 overflow-y-auto border-b border-slate-200 p-5 lg:border-b-0 lg:border-r dark:border-slate-700">

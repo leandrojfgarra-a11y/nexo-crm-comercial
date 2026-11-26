@@ -2,9 +2,10 @@
 
 import { revalidatePath } from 'next/cache'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { hasClosedSalesSchema, hasOpportunityCommercialProfileSchema, hasSalesFunnelSchema, isIsoDate, isUuid, parseMoney, SALES_FUNNEL_PIPELINE_ID, SALES_FUNNEL_STAGES } from '@/lib/sales-funnel'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { applyCommercialReadScope, assertCanChangeResponsible, assertCommercialOwnership, assertCustomerCommercialAccess, isCommercialAdministrator, resolveAssignedSellerId, type CommercialActor } from '@/lib/tenant/commercial-authorization'
 
 export type FunnelActionResult = { ok: boolean; message: string }
 export type OpportunityInput = {
@@ -20,41 +21,90 @@ export type OpportunityInput = {
 const fail = (message: string): FunnelActionResult => ({ ok: false, message })
 const succeed = (message: string): FunnelActionResult => ({ ok: true, message })
 type FunnelStage = { id: string; name: string; position: number; is_won: boolean; is_lost: boolean; active: boolean }
-type FunnelContext = { supabase: SupabaseClient; companyId: string; stages: FunnelStage[] } | { error: FunnelActionResult }
+type FunnelContext = { supabase: SupabaseClient; companyId: string; actor: CommercialActor; stages: FunnelStage[] } | { error: FunnelActionResult }
 type Subject = { personId: string; leadId: string | null; customerId: string | null } | { error: string }
 
+async function opportunityRelationsError(
+  supabase: SupabaseClient,
+  companyId: string,
+  actor: CommercialActor,
+  record: { person_id: string; seller_id: string | null; lead_id: string | null; customer_id: string | null; product_id: string | null },
+): Promise<string | null> {
+  if (record.lead_id && record.customer_id) return 'A oportunidade possui vínculos incompatíveis.'
+  if (record.seller_id && isCommercialAdministrator(actor)) {
+    const { data } = await supabase.from('sellers').select('id').eq('id', record.seller_id).eq('company_id', companyId).maybeSingle()
+    if (!data) return 'O vendedor da oportunidade não pertence à empresa ativa.'
+  }
+  if (record.lead_id) {
+    const { data } = await supabase.from('leads').select('id,person_id,seller_id').eq('id', record.lead_id).eq('company_id', companyId).maybeSingle()
+    if (!data || data.person_id !== record.person_id) return 'O lead da oportunidade não pertence à empresa ou pessoa vinculada.'
+    try { assertCommercialOwnership(actor, { companyId, sellerId: data.seller_id }) }
+    catch { return 'O lead relacionado não pertence à sua carteira.' }
+  }
+  if (record.customer_id) {
+    const { data } = await supabase.from('customers').select('id,person_id,seller_id,status').eq('id', record.customer_id).eq('company_id', companyId).maybeSingle()
+    if (!data || data.person_id !== record.person_id) return 'O cliente da oportunidade não pertence à empresa ou pessoa vinculada.'
+    try { assertCustomerCommercialAccess(actor, { companyId, sellerId: data.seller_id, status: data.status }, record.seller_id ? [record.seller_id] : []) }
+    catch { return 'O cliente relacionado não pertence à sua carteira.' }
+  }
+  if (record.product_id) {
+    const { data } = isCommercialAdministrator(actor)
+      ? await supabase.from('products').select('id').eq('id', record.product_id).eq('company_id', companyId).maybeSingle()
+      : await (supabase as any).from('seller_active_products').select('id').eq('id', record.product_id).eq('company_id', companyId).maybeSingle()
+    if (!data) return 'O produto da oportunidade não pertence à empresa ativa.'
+  }
+  return null
+}
+
 async function getContext(): Promise<FunnelContext> {
-  const supabase = await createAdminClient()
+  const supabase = await createClient()
   let companyId: string
-  try { ({ companyId } = await resolveTenantContext(supabase)) }
+  let actor: CommercialActor
+  try {
+    const context = await resolveCommercialModuleActor(supabase)
+    companyId = context.tenant.companyId
+    actor = context.actor
+  }
   catch { return { error: fail('Não foi possível confirmar a empresa ativa para esta operação.') } }
   if (!(await hasSalesFunnelSchema(supabase))) return { error: fail('O funil aguarda a migration incremental. Nenhuma alteração foi gravada.') } as const
   const { data: stages, error } = await supabase.from('pipeline_stages').select('id,name,position,is_won,is_lost,active')
     .eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('active', true).order('position')
   if (error || !stages || stages.length !== SALES_FUNNEL_STAGES.length) return { error: fail('Não foi possível carregar as etapas do funil.') } as const
-  return { supabase, companyId, stages } as const
+  return { supabase, companyId, actor, stages } as const
 }
 
-async function getSubject(supabase: SupabaseClient, companyId: string, input: OpportunityInput): Promise<Subject> {
+async function getSubject(supabase: SupabaseClient, companyId: string, actor: CommercialActor, input: OpportunityInput): Promise<Subject> {
   if (input.subjectType === 'person' && input.id) {
-    const { data, error } = await supabase.from('opportunities').select('person_id,lead_id,customer_id')
-      .eq('id', input.id).eq('company_id', companyId).eq('person_id', input.subjectId).maybeSingle()
+    const { data, error } = await applyCommercialReadScope(supabase.from('opportunities').select('person_id,lead_id,customer_id,seller_id'), actor)
+      .eq('id', input.id).eq('person_id', input.subjectId).maybeSingle()
     if (error || !data) return { error: 'O vínculo deste contato legado não pode ser alterado.' }
+    try { assertCommercialOwnership(actor, { companyId, sellerId: data.seller_id }) } catch { return { error: 'Oportunidade não autorizada.' } }
+    if (data.customer_id && !isCommercialAdministrator(actor)) return { error: 'O acesso a clientes depende da integração de permissões de Clientes.' }
     return { personId: data.person_id, leadId: data.lead_id as string | null, customerId: data.customer_id as string | null }
   }
   if (input.subjectType === 'lead') {
-    const { data, error } = await supabase.from('leads').select('id,person_id,status').eq('id', input.subjectId).eq('company_id', companyId).maybeSingle()
+    const { data, error } = await applyCommercialReadScope(supabase.from('leads').select('id,person_id,status,seller_id'), actor).eq('id', input.subjectId).maybeSingle()
     if (error || !data?.person_id) return { error: 'Lead não encontrado.' }
+    try { assertCommercialOwnership(actor, { companyId, sellerId: data.seller_id }) } catch { return { error: 'Lead não autorizado.' } }
+    if (data.status === 'converted' && !isCommercialAdministrator(actor)) return { error: 'Leads convertidos dependem da integração de permissões de Clientes.' }
     if (['converted', 'lost'].includes(data.status)) {
       if (!input.id || data.status !== 'converted') return { error: 'Lead indisponível. Leads convertidos ou encerrados não podem receber nova oportunidade.' }
-      const { data: linked } = await supabase.from('opportunities').select('id').eq('id', input.id).eq('company_id', companyId).eq('lead_id', data.id).maybeSingle()
+      const { data: linked } = await applyCommercialReadScope(supabase.from('opportunities').select('id'), actor).eq('id', input.id).eq('lead_id', data.id).maybeSingle()
       if (!linked) return { error: 'Lead convertido não pode ser vinculado a outra oportunidade.' }
     }
     return { personId: data.person_id, leadId: data.id as string | null, customerId: null }
   }
   if (input.subjectType === 'customer') {
-    const { data, error } = await supabase.from('customers').select('id,person_id').eq('id', input.subjectId).eq('company_id', companyId).maybeSingle()
+    const { data, error } = await supabase.from('customers').select('id,person_id,seller_id,status').eq('id', input.subjectId).eq('company_id', companyId).maybeSingle()
     if (error || !data?.person_id) return { error: 'Cliente não encontrado.' }
+    let openOpportunitySellerIds: string[] = []
+    if (!actor.isAdministrator) {
+      const { data: ownedOpportunities } = await applyCommercialReadScope(supabase.from('opportunities').select('seller_id'), actor)
+        .eq('customer_id', data.id).eq('status', 'open')
+      openOpportunitySellerIds = (ownedOpportunities ?? []).map(row => row.seller_id).filter((id): id is string => Boolean(id))
+    }
+    try { assertCustomerCommercialAccess(actor, { companyId, sellerId: data.seller_id, status: data.status }, openOpportunitySellerIds) }
+    catch { return { error: 'Cliente não pertence à sua carteira.' } }
     return { personId: data.person_id, leadId: null, customerId: data.id as string | null }
   }
   return { error: 'Selecione um lead ou cliente válido.' }
@@ -85,6 +135,9 @@ export async function saveOpportunity(input: OpportunityInput): Promise<FunnelAc
   if (!['pending','reported_paid','waived','cancelled'].includes(input.installationFeeStatus ?? 'pending')) return fail('Situação da taxa de instalação inválida.')
   if ([input.implementationOwner,input.trainingsNeeded,input.systemVersion,input.nfceVersion,input.mdfeVersion,input.technicalNotes,input.boletoDeliveryMethod,input.installationFeePaymentMethod].some(value => (value ?? '').length > 1000)) return fail('Um dos campos de texto ultrapassa o limite permitido.')
   if (input.sellerId && !isUuid(input.sellerId)) return fail('Vendedor inválido.')
+  let assignedSellerId: string | null
+  try { assignedSellerId = resolveAssignedSellerId(ctx.actor, input.sellerId || null) }
+  catch { return fail('Você não pode atribuir esta oportunidade a outro vendedor.') }
   if (input.productId && !isUuid(input.productId)) return fail('Produto/serviço inválido.')
   if (!isUuid(input.stageId) || !['open', 'won'].includes(input.status)) return fail('Etapa ou situação inválida.')
   const install = parseMoney(input.installationValue), monthly = parseMoney(input.monthlyValue)
@@ -93,28 +146,31 @@ export async function saveOpportunity(input: OpportunityInput): Promise<FunnelAc
   const stage = ctx.stages.find(row => row.id === input.stageId)
   if (!stage) return fail('A etapa selecionada não está disponível no funil.')
   const persistedStatus: 'open'|'won' = stage.is_won ? 'won' : 'open'
-  if (input.sellerId) {
-    const { data, error } = await ctx.supabase.from('sellers').select('id,active').eq('id', input.sellerId).eq('company_id', ctx.companyId).maybeSingle()
+  if (assignedSellerId && isCommercialAdministrator(ctx.actor)) {
+    const { data, error } = await ctx.supabase.from('sellers').select('id,active').eq('id', assignedSellerId).eq('company_id', ctx.companyId).maybeSingle()
     if (error || !data) return fail('O vendedor selecionado não existe ou está indisponível.')
     if (!data.active) {
       if (!input.id) return fail('Vendedores inativos não podem ser atribuídos a novas oportunidades.')
-      const { data: existingLink, error: linkError } = await ctx.supabase.from('opportunities').select('seller_id').eq('id', input.id).eq('company_id', ctx.companyId).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).maybeSingle()
-      if (linkError || existingLink?.seller_id !== input.sellerId) return fail('Um vendedor inativo só pode ser preservado no vínculo já existente.')
+      const { data: existingLink, error: linkError } = await applyCommercialReadScope(ctx.supabase.from('opportunities').select('seller_id'), ctx.actor).eq('id', input.id).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).maybeSingle()
+      if (linkError || existingLink?.seller_id !== assignedSellerId) return fail('Um vendedor inativo só pode ser preservado no vínculo já existente.')
     }
   }
   if (input.productId) {
-    const { data } = await ctx.supabase.from('products').select('id').eq('id', input.productId).eq('company_id', ctx.companyId).eq('active', true).maybeSingle()
+    const { data } = isCommercialAdministrator(ctx.actor)
+      ? await ctx.supabase.from('products').select('id').eq('id', input.productId).eq('company_id', ctx.companyId).eq('active', true).maybeSingle()
+      : await (ctx.supabase as any).from('seller_active_products').select('id').eq('id', input.productId).eq('company_id', ctx.companyId).maybeSingle()
     if (!data) return fail('O produto/serviço selecionado não existe ou está inativo.')
   }
   if (additionalProductIds.length) {
-    const { data: validProducts, error } = await ctx.supabase.from('products').select('id').eq('company_id', ctx.companyId).in('id', additionalProductIds).eq('active', true)
+    const productSource = isCommercialAdministrator(ctx.actor) ? ctx.supabase.from('products') : (ctx.supabase as any).from('seller_active_products')
+    const { data: validProducts, error } = await productSource.select('id').eq('company_id', ctx.companyId).in('id', additionalProductIds).eq('active', true)
     if (error || validProducts?.length !== additionalProductIds.length) return fail('Um dos produtos ou serviços selecionados não existe ou está inativo.')
   }
-  const subject = await getSubject(ctx.supabase, ctx.companyId, input)
+  const subject = await getSubject(ctx.supabase, ctx.companyId, ctx.actor, input)
   if ('error' in subject) return fail(subject.error)
   const payload = {
     person_id: subject.personId, lead_id: subject.leadId, customer_id: subject.customerId,
-    seller_id: input.sellerId || null, product_id: input.productId || null, title: input.title.trim(),
+    seller_id: assignedSellerId, product_id: input.productId || null, title: input.title.trim(),
     installation_value: install, monthly_value: monthly, opened_at: input.openedAt,
     expected_close_date: input.expectedCloseDate || null, notes: input.notes.trim() || null,
     converted_at: input.convertedAt || null, monthly_due_day: dueDay,
@@ -131,9 +187,15 @@ export async function saveOpportunity(input: OpportunityInput): Promise<FunnelAc
     closure_type: null, closure_reason: null,
   }
   if (input.id) {
-    const { data: current, error } = await ctx.supabase.from('opportunities').select('id,status,stage_id')
-      .eq('id', input.id).eq('company_id', ctx.companyId).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).maybeSingle()
+    const { data: current, error } = await applyCommercialReadScope(ctx.supabase.from('opportunities').select('id,status,stage_id,seller_id,person_id,lead_id,customer_id,product_id'), ctx.actor)
+      .eq('id', input.id).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).maybeSingle()
     if (error || !current) return fail('Oportunidade não encontrada.')
+    try {
+      assertCommercialOwnership(ctx.actor, { companyId: ctx.companyId, sellerId: current.seller_id })
+      assertCanChangeResponsible(ctx.actor, current.seller_id, assignedSellerId)
+    } catch { return fail('Você não pode editar ou transferir esta oportunidade.') }
+    const currentRelationError = await opportunityRelationsError(ctx.supabase, ctx.companyId, ctx.actor, current)
+    if (currentRelationError) return fail(currentRelationError)
     if (!['open', 'won'].includes(current.status)) return fail('Oportunidades encerradas não podem ser editadas.')
     if (!input.fromStageId || !isUuid(input.fromStageId)) return fail('Atualize o cartão antes de editar.')
     if (current.stage_id !== input.fromStageId) return fail('O cartão foi alterado em outra solicitação. Atualize o funil e tente novamente.')
@@ -141,16 +203,16 @@ export async function saveOpportunity(input: OpportunityInput): Promise<FunnelAc
     if (closingNow && !(await hasClosedSalesSchema(ctx.supabase)))
       return fail('O registro de vendas fechadas aguarda a migration 202610310009. Nenhuma oportunidade foi concluída como WON.')
     const updatePayload = closingNow ? { ...payload, stage_id: current.stage_id, status: current.status } : payload
-    const { data: updated, error: updateError } = await ctx.supabase.from('opportunities').update(updatePayload)
-      .eq('id', input.id).eq('company_id', ctx.companyId).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('stage_id', input.fromStageId)
+    const { data: updated, error: updateError } = await applyCommercialReadScope(ctx.supabase.from('opportunities').update(updatePayload), ctx.actor)
+      .eq('id', input.id).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('stage_id', input.fromStageId)
       .in('status', ['open','won']).select('id,stage_id,status').maybeSingle()
     if (updateError) return fail(`Falha ao salvar oportunidade: ${updateError.message}`)
     if (!updated) return fail('O cartão foi alterado em outra solicitação. Atualize o funil e tente novamente.')
     const { error: linkError } = await (ctx.supabase as any).rpc('set_opportunity_products', { p_opportunity_id: input.id, p_product_ids: additionalProductIds })
     if (linkError) return fail('Oportunidade salva, mas não foi possível atualizar a lista de produtos adicionais: ' + (linkError.message || 'erro no banco.'))
     if (closingNow) {
-      const { data: closed, error: closeError } = await ctx.supabase.from('opportunities').update({ stage_id: stage.id, status: 'won' })
-        .eq('id', input.id).eq('company_id', ctx.companyId).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('stage_id', current.stage_id).eq('status', current.status)
+      const { data: closed, error: closeError } = await applyCommercialReadScope(ctx.supabase.from('opportunities').update({ stage_id: stage.id, status: 'won' }), ctx.actor)
+        .eq('id', input.id).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('stage_id', current.stage_id).eq('status', current.status)
         .select('id,stage_id,status').maybeSingle()
       if (closeError || !closed) return fail('A ficha e os produtos foram salvos, mas a conclusão WON não foi confirmada. Atualize o funil; a venda não foi registrada parcialmente.')
       if (closed.stage_id !== stage.id || closed.status !== 'won') return fail('O banco não confirmou o fechamento WON. Atualize o funil para verificar a oportunidade.')
@@ -178,8 +240,8 @@ export async function saveOpportunity(input: OpportunityInput): Promise<FunnelAc
   const { error: linkError } = await (ctx.supabase as any).rpc('set_opportunity_products', { p_opportunity_id: created.id, p_product_ids: additionalProductIds })
   if (linkError) return fail('Oportunidade criada, mas não foi possível vincular os produtos adicionais. Reabra a ficha para concluir.')
   if (persistedStatus === 'won') {
-    const { data: closed, error: closeError } = await ctx.supabase.from('opportunities').update({ stage_id: stage.id, status: 'won' })
-      .eq('id', created.id).eq('company_id', ctx.companyId).eq('stage_id', createStage.id).eq('status', 'open').select('id,stage_id,status').maybeSingle()
+    const { data: closed, error: closeError } = await applyCommercialReadScope(ctx.supabase.from('opportunities').update({ stage_id: stage.id, status: 'won' }), ctx.actor)
+      .eq('id', created.id).eq('stage_id', createStage.id).eq('status', 'open').select('id,stage_id,status').maybeSingle()
     if (closeError || !closed) return fail('A oportunidade foi criada em Leads, mas não foi concluída como WON. Atualize o funil; nenhuma venda parcial foi registrada.')
     if (closed.stage_id !== stage.id || closed.status !== 'won') return fail('O banco não confirmou o fechamento WON. Atualize o funil para verificar a oportunidade.')
   }
@@ -191,8 +253,12 @@ export async function addOpportunityActivity(opportunityId: string, kind: 'note'
   const ctx = await getContext()
   if ('error' in ctx) return ctx.error
   if (!isUuid(opportunityId) || !['note','call','message','meeting','task'].includes(kind) || title.trim().length < 2 || title.length > 180 || details.length > 5000) return fail('Confira o tipo e o conteúdo da atividade.')
-  const { data: opportunity, error } = await ctx.supabase.from('opportunities').select('id,person_id,status').eq('id', opportunityId).eq('company_id', ctx.companyId).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).maybeSingle()
+  const { data: opportunity, error } = await applyCommercialReadScope(ctx.supabase.from('opportunities').select('id,person_id,status,seller_id,lead_id,customer_id,product_id'), ctx.actor).eq('id', opportunityId).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).maybeSingle()
   if (error || !opportunity || !['open','won'].includes(opportunity.status)) return fail('Oportunidade indisponível para registrar atividade.')
+  try { assertCommercialOwnership(ctx.actor, { companyId: ctx.companyId, sellerId: opportunity.seller_id }) }
+  catch { return fail('Você não pode registrar atividade nesta oportunidade.') }
+  const relationError = await opportunityRelationsError(ctx.supabase, ctx.companyId, ctx.actor, opportunity)
+  if (relationError) return fail(relationError)
   const { data: auth } = await ctx.supabase.auth.getUser()
   const { error: insertError } = await ctx.supabase.from('activities').insert({ company_id: ctx.companyId, opportunity_id: opportunity.id, person_id: opportunity.person_id, kind, title: title.trim(), details: details.trim() || null, created_by: auth.user?.id ?? null })
   if (insertError) return fail('Não foi possível registrar a atividade. Confira as políticas RLS.')
@@ -206,54 +272,76 @@ async function advanceLeadToFirstContactInternal(leadId: string): Promise<Funnel
   if (typeof leadId !== 'string' || !isUuid(leadId)) return fail('Lead inválido.')
   const stage = ctx.stages.find(row => row.name === '1º contato')
   if (!stage) return fail('Etapa 1º contato indisponível.')
-  const { data: lead, error } = await ctx.supabase.from('leads')
-    .select('id,person_id,status,seller_id,interest_product_id,notes').eq('id', leadId).eq('company_id', ctx.companyId).maybeSingle()
+  const { data: lead, error } = await applyCommercialReadScope(ctx.supabase.from('leads')
+    .select('id,person_id,status,seller_id,interest_product_id,notes'), ctx.actor).eq('id', leadId).maybeSingle()
   if (error || !lead?.person_id || ['converted', 'lost'].includes(lead.status)) return fail('Este lead não está mais disponível.')
-  const { data: existing, error: lookupError } = await ctx.supabase.from('opportunities')
-    .select('id,status,stage_id').eq('company_id', ctx.companyId).eq('lead_id', lead.id).maybeSingle()
+  try { assertCommercialOwnership(ctx.actor, { companyId: ctx.companyId, sellerId: lead.seller_id }) }
+  catch { return fail('Você não pode avançar este lead.') }
+  const { data: existing, error: lookupError } = await applyCommercialReadScope(ctx.supabase.from('opportunities')
+    .select('id,status,stage_id,seller_id'), ctx.actor).eq('lead_id', lead.id).maybeSingle()
   if (lookupError) return fail('Não foi possível verificar oportunidades existentes.')
   if (existing) {
+    try { assertCommercialOwnership(ctx.actor, { companyId: ctx.companyId, sellerId: existing.seller_id }) }
+    catch { return fail('Você não pode movimentar esta oportunidade.') }
     if (existing.status !== 'open') return fail('O lead já possui uma oportunidade encerrada.')
+    if (existing.seller_id !== ctx.actor.sellerId && !isCommercialAdministrator(ctx.actor)) return fail('A oportunidade vinculada depende da integração de permissões de Clientes.')
     if (existing.stage_id === stage.id) return succeed('Este lead já está em 1º contato.')
-    const { data, error: moveError } = await ctx.supabase.from('opportunities').update({ stage_id: stage.id })
-      .eq('id', existing.id).eq('company_id', ctx.companyId).eq('stage_id', existing.stage_id).eq('status', 'open').select('id').maybeSingle()
+    const { data, error: moveError } = await applyCommercialReadScope(ctx.supabase.from('opportunities').update({ stage_id: stage.id }), ctx.actor)
+      .eq('id', existing.id).eq('stage_id', existing.stage_id).eq('status', 'open').select('id').maybeSingle()
     if (!moveError && data) { revalidatePath('/funil'); revalidatePath('/oportunidades'); return succeed('Lead avançado para 1º contato.') }
-    const { data: latest } = await ctx.supabase.from('opportunities').select('stage_id').eq('id', existing.id).eq('company_id', ctx.companyId).maybeSingle()
+    const { data: latest } = await applyCommercialReadScope(ctx.supabase.from('opportunities').select('stage_id'), ctx.actor).eq('id', existing.id).maybeSingle()
     return latest?.stage_id === stage.id ? succeed('Este lead já está em 1º contato.') : fail('Cartão alterado em outra solicitação. Atualize o funil.')
   }
-  const { data: byPerson, error: personOpportunityError } = await ctx.supabase.from('opportunities')
-    .select('id,status,stage_id,lead_id,customer_id,seller_id,product_id,notes').eq('company_id', ctx.companyId).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID)
+  if (!isCommercialAdministrator(ctx.actor)) {
+    const { data: otherOwnerRows, error: ownershipCheckError } = await ctx.supabase.from('opportunities')
+      .select('id,seller_id').eq('company_id', ctx.companyId).eq('person_id', lead.person_id).in('status', ['open','won']).limit(2)
+    if (ownershipCheckError) return fail('Não foi possível confirmar se a pessoa já tem uma oportunidade vinculada.')
+    if ((otherOwnerRows ?? []).some(row => row.seller_id !== ctx.actor.sellerId)) {
+      return fail('Já existe uma oportunidade relacionada a esta pessoa fora da sua carteira.')
+    }
+  }
+  const { data: byPerson, error: personOpportunityError } = await applyCommercialReadScope(ctx.supabase.from('opportunities')
+    .select('id,status,stage_id,lead_id,customer_id,seller_id,product_id,notes'), ctx.actor).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID)
     .eq('person_id', lead.person_id).in('status', ['open','won']).limit(2)
   if (personOpportunityError) return fail('Não foi possível verificar oportunidades existentes para este lead.')
   if (byPerson?.length) {
     if (byPerson.length > 1) return fail('Há mais de uma oportunidade aberta para esta pessoa; revise os vínculos antes de avançar o lead.')
     const related = byPerson[0]
+    try { assertCommercialOwnership(ctx.actor, { companyId: ctx.companyId, sellerId: related.seller_id }) }
+    catch { return fail('A oportunidade relacionada não pertence à sua carteira.') }
     if (related.status !== 'open') return fail('Esta pessoa já tem uma oportunidade WON vinculada.')
+    if (related.customer_id) {
+      const { data: linkedCustomer } = await ctx.supabase.from('customers').select('seller_id,status')
+        .eq('id', related.customer_id).eq('company_id', ctx.companyId).maybeSingle()
+      if (!linkedCustomer) return fail('Cliente relacionado não encontrado ou sem acesso.')
+      try { assertCustomerCommercialAccess(ctx.actor, { companyId: ctx.companyId, sellerId: linkedCustomer.seller_id, status: linkedCustomer.status }, related.seller_id ? [related.seller_id] : []) }
+      catch { return fail('Cliente relacionado não pertence à sua carteira.') }
+    }
     // A negociação pode já ter sido convertida em cliente numa tentativa anterior.
     // Nesse caso, mantenha o vínculo com o cliente e avance apenas a etapa.
     if (related.customer_id) {
-      const { data, error: moveError } = await ctx.supabase.from('opportunities').update({ stage_id: stage.id })
-        .eq('id', related.id).eq('company_id', ctx.companyId).eq('stage_id', related.stage_id).eq('status', 'open').select('id').maybeSingle()
+      const { data, error: moveError } = await applyCommercialReadScope(ctx.supabase.from('opportunities').update({ stage_id: stage.id }), ctx.actor)
+        .eq('id', related.id).eq('stage_id', related.stage_id).eq('status', 'open').select('id').maybeSingle()
       if (!moveError && data) {
         revalidatePath('/funil'); revalidatePath('/oportunidades')
         return succeed(related.stage_id === stage.id ? 'Este lead já está em 1º contato.' : 'Oportunidade do cliente avançada para 1º contato.')
       }
-      const { data: latest } = await ctx.supabase.from('opportunities').select('stage_id,customer_id').eq('id', related.id).eq('company_id', ctx.companyId).maybeSingle()
+      const { data: latest } = await applyCommercialReadScope(ctx.supabase.from('opportunities').select('stage_id,customer_id'), ctx.actor).eq('id', related.id).maybeSingle()
       if (latest?.customer_id === related.customer_id && latest?.stage_id === stage.id) return succeed('Este lead já está em 1º contato.')
       return fail('A oportunidade foi alterada em outra solicitação. Atualize o funil.')
     }
     if (related.lead_id && related.lead_id !== lead.id) return fail('A pessoa já está vinculada a outro lead no funil.')
-    const { data, error: linkError } = await ctx.supabase.from('opportunities').update({
+    const { data, error: linkError } = await applyCommercialReadScope(ctx.supabase.from('opportunities').update({
       lead_id: lead.id, stage_id: stage.id,
       seller_id: related.seller_id ?? lead.seller_id,
       product_id: related.product_id ?? lead.interest_product_id,
       notes: related.notes ?? lead.notes,
-    }).eq('id', related.id).eq('company_id', ctx.companyId).eq('stage_id', related.stage_id).eq('status', 'open').select('id').maybeSingle()
+    }), ctx.actor).eq('id', related.id).eq('stage_id', related.stage_id).eq('status', 'open').select('id').maybeSingle()
     if (!linkError && data) {
       revalidatePath('/funil'); revalidatePath('/oportunidades')
       return succeed('Oportunidade existente vinculada ao lead e avançada para 1º contato.')
     }
-    const { data: latest } = await ctx.supabase.from('opportunities').select('lead_id,stage_id').eq('id', related.id).eq('company_id', ctx.companyId).maybeSingle()
+    const { data: latest } = await applyCommercialReadScope(ctx.supabase.from('opportunities').select('lead_id,stage_id'), ctx.actor).eq('id', related.id).maybeSingle()
     if (latest && latest.lead_id === lead.id && latest.stage_id === stage.id) return succeed('Este lead já está em 1º contato.')
     return fail('A oportunidade foi alterada em outra solicitação. Atualize o funil.')
   }
@@ -265,10 +353,12 @@ async function advanceLeadToFirstContactInternal(leadId: string): Promise<Funnel
     pipeline_id: SALES_FUNNEL_PIPELINE_ID, stage_id: stage.id, status: 'open',
   })
   if (insertError?.code === '23505') {
-    const { data: raced } = await ctx.supabase.from('opportunities').select('id,status,stage_id').eq('company_id', ctx.companyId).eq('lead_id', lead.id).maybeSingle()
+    const { data: raced } = await applyCommercialReadScope(ctx.supabase.from('opportunities').select('id,status,stage_id,seller_id'), ctx.actor).eq('lead_id', lead.id).maybeSingle()
     if (raced?.status === 'open' && raced.stage_id === stage.id) return succeed('Este lead já está em 1º contato.')
     if (raced?.status === 'open' && raced?.id) {
-      const { error: moveError } = await ctx.supabase.from('opportunities').update({ stage_id: stage.id }).eq('id', raced.id).eq('company_id', ctx.companyId).eq('status', 'open')
+      try { assertCommercialOwnership(ctx.actor, { companyId: ctx.companyId, sellerId: raced.seller_id }) }
+      catch { return fail('A oportunidade relacionada não pertence à sua carteira.') }
+      const { error: moveError } = await applyCommercialReadScope(ctx.supabase.from('opportunities').update({ stage_id: stage.id }), ctx.actor).eq('id', raced.id).eq('status', 'open')
       if (!moveError) return succeed('Lead avançado para 1º contato.')
     }
     return fail('Este lead já possui uma oportunidade vinculada.')
@@ -283,13 +373,21 @@ export async function advanceLeadToFirstContact(leadId: string): Promise<FunnelA
 }
 
 export async function startLeadNegotiation(leadId: string): Promise<FunnelActionResult> {
-  const supabase = await createAdminClient()
-  let companyId: string
-  try { ({ companyId } = await resolveTenantContext(supabase)) }
-  catch { return fail('Não foi possível confirmar a empresa ativa para esta operação.') }
-  const { data: lead, error: leadError } = await supabase.from('leads')
-    .select('id,person_id,status').eq('id', leadId).eq('company_id', companyId).maybeSingle()
+  const ctx = await getContext()
+  if ('error' in ctx) return ctx.error
+  const { supabase, companyId, actor } = ctx
+  if (!isCommercialAdministrator(actor)) {
+    if (!isUuid(leadId)) return fail('Lead inválido.')
+    const { data: opportunityId, error } = await supabase.rpc('commercial_seller_start_negotiation', { p_lead_id: leadId })
+    if (error || !opportunityId) return fail('Não foi possível iniciar a negociação autorizada; nenhuma gravação parcial foi mantida.')
+    revalidatePath('/funil'); revalidatePath('/oportunidades'); revalidatePath('/leads'); revalidatePath('/clientes')
+    return succeed('Negociação iniciada; lead, cliente e oportunidade foram vinculados.')
+  }
+  const { data: lead, error: leadError } = await applyCommercialReadScope(supabase.from('leads')
+    .select('id,person_id,status,seller_id'), actor).eq('id', leadId).maybeSingle()
   if (leadError || !lead?.person_id) return fail('Lead não encontrado ou sem acesso.')
+  try { assertCommercialOwnership(actor, { companyId, sellerId: lead.seller_id }) }
+  catch { return fail('Você não pode iniciar negociação para este lead.') }
   if (['converted','lost'].includes(lead.status)) return fail('Este lead já foi encerrado e não pode iniciar uma nova negociação.')
 
   const { data: existingCustomer, error: customerLookupError } = await supabase.from('customers')
@@ -348,6 +446,15 @@ export async function moveOpportunity(id: string, fromStageId: string, toStageId
   const ctx = await getContext()
   if ('error' in ctx) return ctx.error
   const { supabase, companyId } = ctx
+  const { data: opportunity, error: opportunityError } = await applyCommercialReadScope(
+    supabase.from('opportunities').select('seller_id,status,person_id,lead_id,customer_id,product_id'), ctx.actor,
+  ).eq('id', id).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).maybeSingle()
+  if (opportunityError || !opportunity) return fail('Oportunidade não encontrada ou sem acesso.')
+  try { assertCommercialOwnership(ctx.actor, { companyId, sellerId: opportunity.seller_id }) }
+  catch { return fail('Você não pode movimentar esta oportunidade.') }
+  const relationError = await opportunityRelationsError(supabase, companyId, ctx.actor, opportunity)
+  if (relationError) return fail(relationError)
+  if (opportunity.status !== 'open') return fail('Somente oportunidades abertas podem ser movimentadas.')
   const { data: stages, error: stagesError } = await supabase.from('pipeline_stages')
     .select('id,name,is_won').eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('active', true)
   if (stagesError || !stages || stages.length !== SALES_FUNNEL_STAGES.length) return fail('Não foi possível carregar as etapas do funil.')
@@ -355,15 +462,15 @@ export async function moveOpportunity(id: string, fromStageId: string, toStageId
   if (!target) return fail('Etapa de destino indisponível.')
   if (target.is_won && !(await hasClosedSalesSchema(supabase)))
     return fail('O registro de vendas fechadas aguarda a migration 202610310009. Nenhuma oportunidade foi concluída como WON.')
-  const { data, error } = await supabase.from('opportunities').update({ stage_id: target.id, status: target.is_won ? 'won' : 'open' })
-    .eq('id', id).eq('company_id', companyId).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('stage_id', fromStageId).eq('status', 'open').select('id').maybeSingle()
+  const { data, error } = await applyCommercialReadScope(supabase.from('opportunities').update({ stage_id: target.id, status: target.is_won ? 'won' : 'open' }), ctx.actor)
+    .eq('id', id).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('stage_id', fromStageId).eq('status', 'open').select('id').maybeSingle()
   if (!error && data) {
     revalidatePath('/funil')
     revalidatePath('/oportunidades')
     if (target.is_won) { revalidatePath('/comissoes'); revalidatePath('/') }
     return succeed(target.is_won ? 'Oportunidade concluída como WON.' : 'Oportunidade movida para ' + target.name + '.')
   }
-  const { data: latest } = await supabase.from('opportunities').select('stage_id,status').eq('id', id).eq('company_id', companyId).maybeSingle()
+  const { data: latest } = await applyCommercialReadScope(supabase.from('opportunities').select('stage_id,status'), ctx.actor).eq('id', id).maybeSingle()
   if (latest && latest.stage_id === target.id && latest.status === (target.is_won ? 'won' : 'open')) return succeed('Movimentação já registrada.')
   return fail('Cartão alterado em outra solicitação ou encerrado. Atualize o funil.')
 }
@@ -373,10 +480,19 @@ export async function closeOpportunity(id: string, type: 'lost' | 'rejected', re
   if ('error' in ctx) return ctx.error
   if (typeof id !== 'string' || !isUuid(id) || !['lost', 'rejected'].includes(type) || typeof reason !== 'string' || reason.trim().length < 3 || reason.trim().length > 1000)
     return fail('Informe o tipo e um motivo de encerramento entre 3 e 1000 caracteres.')
-  const { data, error } = await ctx.supabase.from('opportunities').update({ status: 'lost', closure_type: type, closure_reason: reason.trim() })
-    .eq('id', id).eq('company_id', ctx.companyId).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('status', 'open').select('id').maybeSingle()
+  const { data: opportunity, error: opportunityError } = await applyCommercialReadScope(
+    ctx.supabase.from('opportunities').select('seller_id,status,person_id,lead_id,customer_id,product_id'), ctx.actor,
+  ).eq('id', id).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).maybeSingle()
+  if (opportunityError || !opportunity) return fail('Oportunidade não encontrada ou sem acesso.')
+  try { assertCommercialOwnership(ctx.actor, { companyId: ctx.companyId, sellerId: opportunity.seller_id }) }
+  catch { return fail('Você não pode encerrar esta oportunidade.') }
+  const relationError = await opportunityRelationsError(ctx.supabase, ctx.companyId, ctx.actor, opportunity)
+  if (relationError) return fail(relationError)
+  if (opportunity.status !== 'open') return fail('Somente oportunidades abertas podem ser encerradas.')
+  const { data, error } = await applyCommercialReadScope(ctx.supabase.from('opportunities').update({ status: 'lost', closure_type: type, closure_reason: reason.trim() }), ctx.actor)
+    .eq('id', id).eq('pipeline_id', SALES_FUNNEL_PIPELINE_ID).eq('status', 'open').select('id').maybeSingle()
   if (!error && data) { revalidatePath('/funil'); revalidatePath('/oportunidades'); return succeed(type === 'lost' ? 'Oportunidade encerrada como perdida.' : 'Oportunidade encerrada como reprovada.') }
-  const { data: current } = await ctx.supabase.from('opportunities').select('status,closure_type,closure_reason').eq('id', id).eq('company_id', ctx.companyId).maybeSingle()
+  const { data: current } = await applyCommercialReadScope(ctx.supabase.from('opportunities').select('status,closure_type,closure_reason'), ctx.actor).eq('id', id).maybeSingle()
   if (current?.status === 'lost' && current.closure_type === type && current.closure_reason === reason.trim()) return succeed('Encerramento já registrado.')
   return fail('Não foi possível encerrar a oportunidade. Atualize o funil.')
 }

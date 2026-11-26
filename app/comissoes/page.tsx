@@ -1,5 +1,7 @@
 import { PageHeader, Card, Panel, EmptyRows, table, th, td } from '@/components/ui'
-import { createTenantClient } from '@/lib/tenant/authorized-client'
+import { createClient } from '@/lib/supabase/server'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { applyCommercialReadScope, applyCommercialSellerScope, resolveCommercialSellerFilter } from '@/lib/tenant/commercial-authorization'
 import { hasSellerInstallationGoalSchema } from '@/lib/seller-schema'
 
 type SearchParams = Promise<{ month?: string; seller?: string }>
@@ -50,28 +52,31 @@ const dateLabel = (value: string) => new Intl.DateTimeFormat('pt-BR', { dateStyl
 export default async function CommissionsPage({ searchParams }: { searchParams: SearchParams }) {
   const params = await searchParams
   const month = monthPattern.test(params.month ?? '') ? params.month! : monthInSaoPaulo(new Date())
-  const sellerId = params.seller ?? ''
   const [year, monthNumber] = month.split('-').map(Number)
   // As regras permitem até 120 competências. Busca esse horizonte para projetar
   // recorrências ainda vigentes, além das vendas fechadas na competência atual.
   const earliest = new Date(Date.UTC(year, monthNumber - 1 - 120, 1, 3)).toISOString()
   const end = new Date(Date.UTC(year, monthNumber, 1, 3)).toISOString()
-  const { supabase, tenant } = await createTenantClient()
+  const supabase = await createClient()
+  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
   const companyId = tenant.companyId
   const installationGoalSchemaReady = await hasSellerInstallationGoalSchema(supabase)
 
-  const salesQuery = supabase.from('active_closed_sales')
-    .select('id,opportunity_id,seller_id,seller_name_snapshot,effective_closed_at,cycle_number,installation_value,monthly_value,commercial_snapshot')
+  const salesQuery = applyCommercialSellerScope(supabase.from('active_closed_sales')
+    .select('id,opportunity_id,seller_id,seller_name_snapshot,effective_closed_at,cycle_number,installation_value,monthly_value,commercial_snapshot'), actor)
     .gte('effective_closed_at', earliest).lt('effective_closed_at', end)
     .order('effective_closed_at', { ascending: false }).limit(5000)
-  const sellersQuery = installationGoalSchemaReady
-    ? supabase.from('sellers')
-      .select('id,name,active,installation_commission_percent,monthly_commission_percent,monthly_commission_mode,monthly_commission_competencies,monthly_installation_goal_count')
-      .eq('company_id', companyId).order('name').limit(2000)
-    : supabase.from('sellers')
-      .select('id,name,active,installation_commission_percent,monthly_commission_percent,monthly_commission_mode,monthly_commission_competencies')
-      .eq('company_id', companyId).order('name').limit(2000)
+  const sellersQuery = !actor.isAdministrator
+    ? (supabase as any).from('seller_commercial_commission_rules').select('id,name,active,installation_commission_percent,monthly_commission_percent,monthly_commission_mode,monthly_commission_competencies,monthly_installation_goal_count').eq('company_id', companyId).eq('id', actor.sellerId!).limit(1)
+    : installationGoalSchemaReady
+    ? applyCommercialReadScope(supabase.from('sellers')
+      .select('id,name,active,installation_commission_percent,monthly_commission_percent,monthly_commission_mode,monthly_commission_competencies,monthly_installation_goal_count'), actor, 'id')
+      .order('name').limit(2000)
+    : applyCommercialReadScope(supabase.from('sellers')
+      .select('id,name,active,installation_commission_percent,monthly_commission_mode,monthly_commission_competencies'), actor, 'id')
+      .order('name').limit(2000)
   const [salesResult, sellersResult] = await Promise.all([salesQuery, sellersQuery])
+  const sellerId = resolveCommercialSellerFilter(actor, params.seller) ?? ''
 
   const closedSales = (salesResult.data ?? []) as unknown as Sale[]
   const opportunityIds = [...new Set(closedSales.map(sale => sale.opportunity_id))]
@@ -92,7 +97,7 @@ export default async function CommissionsPage({ searchParams }: { searchParams: 
   const sales = closedSales.map(sale => {
     const current = currentOpportunityById.get(sale.opportunity_id)
     if (!current) return sale
-    const currentSeller = current.seller_id ? sellersResult.data?.find(seller => seller.id === current.seller_id) : null
+    const currentSeller = current.seller_id ? (sellersResult.data as Seller[] | null)?.find((seller: Seller) => seller.id === current.seller_id) : null
     return {
       ...sale,
       seller_id: current.seller_id,

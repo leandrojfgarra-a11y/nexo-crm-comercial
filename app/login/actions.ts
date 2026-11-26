@@ -2,6 +2,9 @@
 
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { resolveCommercialAuthorization } from '@/lib/tenant/commercial-authorization.server'
+import { CommercialAuthorizationError } from '@/lib/tenant/commercial-authorization'
+import { clearInviteProof } from '@/lib/auth/invite-proof.server'
 
 export async function signIn(formData: FormData) {
   const email = formData.get('email')
@@ -20,9 +23,18 @@ export async function signIn(formData: FormData) {
     await supabase.auth.signOut({ scope: 'local' })
     redirect('/login?reason=session')
   }
-  if (user.app_metadata?.crm_admin !== true) {
+  let authorization
+  try {
+    authorization = await resolveCommercialAuthorization(supabase)
+  } catch (error) {
     await supabase.auth.signOut({ scope: 'local' })
-    redirect('/login?reason=denied')
+    const reason = error instanceof CommercialAuthorizationError && error.code === 'unauthenticated' ? 'session' : 'denied'
+    redirect(`/login?reason=${reason}`)
+  }
+
+  if (authorization.actor.role === 'seller' && !authorization.sellerGateEnabled) {
+    await supabase.auth.signOut({ scope: 'local' })
+    redirect('/login?reason=access_pending')
   }
 
   redirect('/')
@@ -31,5 +43,6 @@ export async function signIn(formData: FormData) {
 export async function signOut() {
   const supabase = await createClient()
   await supabase.auth.signOut({ scope: 'local' })
+  await clearInviteProof()
   redirect('/login?reason=logout')
 }

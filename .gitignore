@@ -15,3 +15,6 @@ desktop.ini
 
 # Arquivo local com histórico operacional/sensível
 SCRIPT.txt
+.vercel
+.env*
+/bkp/

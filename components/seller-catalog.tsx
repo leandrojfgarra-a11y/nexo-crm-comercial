@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, useTransition, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
-import { saveSeller, searchInternalAuthUsers, setSellerActive, type AuthUserOption } from '@/app/vendedores/actions'
+import { getSellerAccessSummary, inviteSellerAccess, linkExistingSellerAccess, revokeSellerAccess, saveSeller, searchInternalAuthUsers, setSellerActive, type AuthUserOption } from '@/app/vendedores/actions'
 import { table, th, td } from '@/components/ui'
 
 export type SellerCatalogItem = {
@@ -12,12 +12,13 @@ export type SellerCatalogItem = {
   monthly_commission_mode?: 'none'|'single'|'recurring'; monthly_commission_competencies?: number|null
   monthly_installation_goal_count?: number|null
   openOpportunityCount?: number | null
+  accessState?: 'unlinked' | 'active' | 'revoked' | 'incomplete' | 'conflict' | 'blocked_inactive_seller' | 'unknown'
 }
 
 const typeLabel = (type: SellerCatalogItem['seller_type']) => type === 'internal' ? 'Interno' : type === 'external' ? 'Externo' : 'Não classificado'
 
-export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaReady, loadError, opportunityCountError }: {
-  sellers: SellerCatalogItem[]; schemaReady: boolean; installationGoalSchemaReady: boolean; loadError: string | null; opportunityCountError: string | null
+export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaReady, loadError, opportunityCountError, companyName }: {
+  sellers: SellerCatalogItem[]; schemaReady: boolean; installationGoalSchemaReady: boolean; loadError: string | null; opportunityCountError: string | null; companyName: string
 }) {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
@@ -29,6 +30,8 @@ export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaRead
   const [authUsers, setAuthUsers] = useState<AuthUserOption[]>([])
   const [authLoading, setAuthLoading] = useState(false)
   const [authError, setAuthError] = useState('')
+  const [accessSummary, setAccessSummary] = useState<{ userId: string | null; email: string | null; displayName: string | null; emailConfirmed: boolean; membershipRole: string | null; membershipActive: boolean } | null>(null)
+  const [accessEmail, setAccessEmail] = useState('')
   const [message, setMessage] = useState('')
   const [messageOk, setMessageOk] = useState<boolean|null>(null)
   const [search, setSearch] = useState('')
@@ -45,7 +48,7 @@ export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaRead
   const section = 'card-base p-5'
 
   useEffect(() => {
-    if (sellerType !== 'internal' || authSearch.trim().length < 2) { setAuthUsers([]); setAuthLoading(false); return }
+    if (sellerType !== 'internal' || authSearch.trim().length < 2) return
     let active = true
     const timer = setTimeout(() => {
       setAuthLoading(true); setAuthError('')
@@ -59,20 +62,35 @@ export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaRead
 
   useEffect(() => {
     let active = true
-    if (sellerType !== 'internal' || !editing?.user_id) return () => { active = false }
-    setSelectedAuthUser({ id: editing.user_id, name: 'Usuário vinculado', email: null })
-    searchInternalAuthUsers('', editing.id, editing.user_id).then(result => {
-      if (active && result.ok && result.users[0]) setSelectedAuthUser(result.users[0])
-      if (active && !result.ok) setAuthError(result.message ?? 'Não foi possível carregar o usuário vinculado.')
-    }).catch(() => { if (active) setAuthError('Não foi possível carregar o usuário vinculado.') })
+    if (!editing?.id) { setAccessSummary(null); return () => { active = false } }
+    getSellerAccessSummary(editing.id).then(result => {
+      if (active && result.ok) setAccessSummary({
+        userId: result.userId ?? null, email: result.email ?? null, displayName: result.displayName ?? null,
+        emailConfirmed: result.emailConfirmed ?? false, membershipRole: result.membershipRole ?? null,
+        membershipActive: result.membershipActive ?? false,
+      })
+      if (active && !result.ok) setAuthError(result.message ?? 'Não foi possível consultar o acesso.')
+    }).catch(() => { if (active) setAuthError('Não foi possível consultar o acesso.') })
     return () => { active = false }
-  }, [editing?.id, editing?.user_id, sellerType])
+  }, [editing?.id])
+
+  function changeAuthSearch(value: string) {
+    setAuthSearch(value)
+    setAuthError('')
+    if (value.trim().length < 2) { setAuthUsers([]); setAuthLoading(false) }
+    else { setAuthUsers([]); setAuthLoading(true) }
+  }
+
+  function changeSellerType(value: string) {
+    setSellerType(value)
+    if (value !== 'internal') { setSelectedAuthUser(null); changeAuthSearch('') }
+  }
 
   function startCreate() {
-    setEditing(null); setSellerType('internal'); setMonthlyMode('single'); setSelectedAuthUser(null); setAuthSearch(''); setAuthUsers([]); setAuthError(''); setMessage(''); setMessageOk(null)
+    setEditing(null); setSellerType('internal'); setMonthlyMode('single'); setSelectedAuthUser(null); setAuthSearch(''); setAuthUsers([]); setAuthError(''); setAccessSummary(null); setAccessEmail(''); setMessage(''); setMessageOk(null)
   }
   function startEdit(seller: SellerCatalogItem) {
-    setEditing(seller); setSellerType(seller.seller_type ?? (seller.user_id ? 'internal' : '')); setMonthlyMode(seller.monthly_commission_mode ?? 'single'); setSelectedAuthUser(null); setAuthSearch(''); setAuthUsers([]); setAuthError(''); setMessage(''); setMessageOk(null)
+    setEditing(seller); setSellerType(seller.seller_type ?? (seller.user_id ? 'internal' : '')); setMonthlyMode(seller.monthly_commission_mode ?? 'single'); setSelectedAuthUser(null); setAuthSearch(''); setAuthUsers([]); setAuthError(''); setAccessSummary(null); setAccessEmail(seller.email ?? ''); setMessage(''); setMessageOk(null)
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -80,7 +98,7 @@ export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaRead
     const value = {
       id: String(form.get('id') ?? '') || undefined,
       name: String(form.get('name') ?? ''), sellerType: String(form.get('sellerType') ?? '') as 'internal'|'external',
-      userId: String(form.get('userId') ?? ''), email: String(form.get('email') ?? ''), phone: String(form.get('phone') ?? ''),
+      email: String(form.get('email') ?? ''), phone: String(form.get('phone') ?? ''),
       installationCommissionPercent: String(form.get('installationCommissionPercent') ?? ''),
       monthlyCommissionPercent: monthlyMode === 'none' ? '0' : String(form.get('monthlyCommissionPercent') ?? ''),
       monthlyCommissionMode: String(form.get('monthlyCommissionMode') ?? 'single') as 'none'|'single'|'recurring',
@@ -102,6 +120,36 @@ export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaRead
       if (result.ok) router.refresh()
     })
   }
+  async function refreshAccess(sellerId: string) {
+    const result = await getSellerAccessSummary(sellerId)
+    if (result.ok) {
+      setAccessSummary({
+        userId: result.userId ?? null, email: result.email ?? null, displayName: result.displayName ?? null,
+        emailConfirmed: result.emailConfirmed ?? false, membershipRole: result.membershipRole ?? null,
+        membershipActive: result.membershipActive ?? false,
+      })
+      setEditing(current => current ? { ...current, user_id: result.userId ?? null } : current)
+    }
+    router.refresh()
+  }
+  function runAccessAction(action: () => Promise<{ ok: boolean; message: string }>) {
+    setMessage(''); setMessageOk(null)
+    startTransition(async () => {
+      const result = await action()
+      setMessage(result.message); setMessageOk(result.ok)
+      if (result.ok && editing?.id) await refreshAccess(editing.id)
+    })
+  }
+  const accessStatus = (state: SellerCatalogItem['accessState']) => ({
+    unlinked: 'Sem acesso vinculado', active: 'Acesso ativo', revoked: 'Acesso revogado',
+    incomplete: 'Vínculo incompleto', conflict: 'Conflito de identidade',
+    blocked_inactive_seller: 'Vendedor inativo', unknown: 'Estado indisponível',
+  }[state ?? 'unknown'])
+  const editingAccessState = !editing ? 'unlinked' : !editing.active ? 'blocked_inactive_seller'
+    : accessSummary?.userId && accessSummary.membershipRole === 'seller'
+      ? accessSummary.membershipActive ? 'active' : 'revoked'
+      : accessSummary?.userId ? accessSummary.membershipRole ? 'conflict' : 'incomplete'
+        : accessSummary ? 'unlinked' : editing.accessState ?? 'unknown'
   const pct = (value: number|string|undefined) => value == null ? '0,00%' : `${Number(value).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}%`
 
   return (
@@ -141,7 +189,7 @@ export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaRead
           <div className="overflow-x-auto">
             <table className={`${table} w-full min-w-[1200px]`}>
               <thead>
-                <tr>{['Vendedor','Tipo / usuário','Contato','Comissão instalação','Meta instalação/mês','Comissão mensalidade','Oportunidades abertas','Status','Ações'].map(col => <th key={col} className={th}>{col}</th>)}</tr>
+                <tr>{['Vendedor','Tipo / usuário','Contato','Acesso ao sistema','Comissão instalação','Meta instalação/mês','Comissão mensalidade','Oportunidades abertas','Status','Ações'].map(col => <th key={col} className={th}>{col}</th>)}</tr>
               </thead>
               <tbody>
                 {visible.length ? visible.map(seller => (
@@ -159,6 +207,7 @@ export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaRead
                       <p className="truncate max-w-[130px]">{seller.email || '—'}</p>
                       <p className="text-xs text-muted truncate max-w-[130px]">{seller.phone || '—'}</p>
                     </td>
+                    <td className={td}><span className="text-xs font-semibold">{accessStatus(seller.accessState)}</span></td>
                     <td className={td}>{pct(seller.installation_commission_percent)}</td>
                     <td className={td}>{seller.monthly_installation_goal_count ?? 0} instalação(ões)</td>
                     <td className={td}>
@@ -176,7 +225,7 @@ export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaRead
                   </tr>
                 )) : (
                   <tr>
-                    <td colSpan={9} className={`${td} py-12 text-center text-sm text-muted`}>{sellers.length ? 'Nenhum vendedor corresponde aos filtros.' : 'Nenhum vendedor cadastrado.'}</td>
+                    <td colSpan={10} className={`${td} py-12 text-center text-sm text-muted`}>{sellers.length ? 'Nenhum vendedor corresponde aos filtros.' : 'Nenhum vendedor cadastrado.'}</td>
                   </tr>
                 )}
               </tbody>
@@ -208,39 +257,13 @@ export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaRead
             </label>
             <label className={label}>
               Tipo
-              <select name="sellerType" required value={sellerType} onChange={event => { setSellerType(event.target.value); if (event.target.value !== 'internal') setSelectedAuthUser(null) }} className={input} aria-label="Tipo de vendedor">
+              <select name="sellerType" required value={sellerType} onChange={event => changeSellerType(event.target.value)} className={input} aria-label="Tipo de vendedor">
                 <option value="">Selecione...</option>
                 <option value="internal">Vendedor interno</option>
                 <option value="external">Vendedor externo</option>
               </select>
             </label>
-            {sellerType === 'internal' && (
-              <div className={label}>
-                <span className="text-sm font-medium text-ink">Usuário interno vinculado (opcional)</span>
-                <input name="userId" type="hidden" value={selectedAuthUser?.id ?? ''} />
-                {selectedAuthUser ? (
-                  <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal">
-                    <span className="min-w-0"><span className="block truncate font-semibold">{selectedAuthUser.name}</span><span className="block truncate text-xs text-muted">{selectedAuthUser.email ?? 'E-mail indisponível'}</span></span>
-                    <button type="button" disabled={pending} onClick={() => { setSelectedAuthUser(null); setAuthSearch(''); setAuthError('') }} className="shrink-0 font-semibold text-blue">Remover vínculo</button>
-                  </div>
-                ) : (
-                  <input value={authSearch} onChange={event => setAuthSearch(event.target.value)} placeholder="Pesquisar por nome ou e-mail" autoComplete="off" className={input} aria-label="Pesquisar usuário interno" />
-                )}
-                {authLoading && <span className="text-xs font-normal text-muted mt-1 block">Pesquisando usuários...</span>}
-                {authError && <span role="alert" className="text-xs font-normal text-red-700 mt-1 block">{authError}</span>}
-                {!selectedAuthUser && authSearch.trim().length >= 2 && !authLoading && !authError && (
-                  <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 mt-1">
-                    {authUsers.length ? authUsers.map(user => (
-                      <button key={user.id} type="button" onClick={() => { setSelectedAuthUser(user); setAuthSearch(''); setAuthUsers([]) }} className="block w-full border-b border-slate-100 px-3 py-2 text-left last:border-0 hover:bg-slate-50">
-                        <span className="block font-semibold">{user.name}</span><span className="block text-xs font-normal text-muted">{user.email ?? 'E-mail indisponível'}</span>
-                      </button>
-                    )) : <p className="px-3 py-2 text-xs font-normal text-muted">Nenhum usuário disponível corresponde à pesquisa.</p>}
-                  </div>
-                )}
-                <span className="text-xs font-normal text-muted mt-1 block">Apenas nome e e-mail são exibidos. Usuários vinculados a outro vendedor não aparecem.</span>
-              </div>
-            )}
-            <label className={label}>
+                        <label className={label}>
               E-mail
               <input name="email" type="email" maxLength={254} defaultValue={editing?.email ?? ''} className={input} aria-label="E-mail" />
             </label>
@@ -249,7 +272,43 @@ export function SellerCatalog({ sellers, schemaReady, installationGoalSchemaRead
               <input name="phone" type="tel" maxLength={40} defaultValue={editing?.phone ?? ''} className={input} aria-label="Telefone" />
             </label>
           </fieldset>
-          <fieldset className="grid gap-4 rounded-xl border border-slate-200 p-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <fieldset className="grid gap-4 rounded-xl border border-slate-200 p-4 lg:grid-cols-2">
+            <legend className="px-2 text-sm font-bold">Acesso ao sistema</legend>
+            <div className="space-y-2 text-sm">
+              <p><span className="font-semibold">Perfil:</span> Vendedor</p>
+              <p><span className="font-semibold">Empresa atual:</span> {companyName}</p>
+              <p><span className="font-semibold">Situação do acesso:</span> {editing ? accessStatus(editingAccessState) : 'Salve o cadastro comercial para configurar acesso.'}</p>
+              {editing?.user_id && <p><span className="font-semibold">Usuário vinculado:</span> {accessSummary?.displayName ?? 'Identidade Auth associada'}</p>}
+              {editing?.user_id && <p><span className="font-semibold">E-mail de acesso:</span> {accessSummary?.email ?? 'Não disponível'}</p>}
+              {editing?.user_id && <p>{accessSummary?.emailConfirmed ? 'E-mail confirmado' : 'Convite pendente ou e-mail ainda não confirmado'}</p>}
+              {!editing?.id && <p>Salve primeiro o cadastro comercial. As alterações de acesso são uma operação separada.</p>}
+              {sellerType !== 'internal' && <p role="status">Acesso ao CRM é restrito a vendedores internos.</p>}
+              <p className="text-amber-800">O gate comercial permanece fechado; vincular uma identidade não libera o acesso aos módulos.</p>
+            </div>
+            {editing?.id && sellerType === 'internal' && !editing.user_id && (
+              <div className="space-y-3">
+                <label className={label}>E-mail de acesso
+                  <input type="email" maxLength={254} value={accessEmail} onChange={event => setAccessEmail(event.target.value)} className={input} aria-label="E-mail de acesso" />
+                </label>
+                <button type="button" disabled={pending || !editing.active} onClick={() => runAccessAction(() => inviteSellerAccess(editing.id, accessEmail))} className="btn-base btn-primary btn-sm disabled:opacity-50">Enviar convite</button>
+                <label className={label}>Vincular usuário elegível existente
+                  <input value={authSearch} onChange={event => changeAuthSearch(event.target.value)} placeholder="Pesquisar por nome ou e-mail" autoComplete="off" className={input} aria-label="Pesquisar usuário elegível" />
+                </label>
+                {authLoading && <span className="text-xs text-muted">Pesquisando usuários...</span>}
+                {authError && <span role="alert" className="text-xs text-red-700">{authError}</span>}
+                {authUsers.map(user => <button key={user.id} type="button" onClick={() => { setSelectedAuthUser(user); setAuthSearch(''); setAuthUsers([]) }} className="block w-full rounded border border-slate-200 px-3 py-2 text-left text-sm hover:bg-slate-50"><span className="block font-semibold">{user.name}</span><span className="block text-xs text-muted">{user.email ?? 'E-mail indisponível'}</span></button>)}
+                {selectedAuthUser && <div className="rounded border border-slate-200 p-3 text-sm"><p className="font-semibold">{selectedAuthUser.name}</p><p>{selectedAuthUser.email}</p><button type="button" disabled={pending} onClick={() => runAccessAction(() => linkExistingSellerAccess(editing.id, selectedAuthUser.id))} className="mt-2 btn-base btn-secondary btn-sm">Vincular e conceder perfil Vendedor</button></div>}
+              </div>
+            )}
+            {editing?.id && editing.user_id && sellerType === 'internal' && (
+              <div className="space-y-3">
+                {accessSummary?.membershipRole && <p className="text-sm">Membership: {accessSummary.membershipRole} / {accessSummary.membershipActive ? 'ativo' : 'inativo'}</p>}
+                {accessSummary?.membershipActive && accessSummary.membershipRole === 'seller'
+                  ? <button type="button" disabled={pending} onClick={() => runAccessAction(() => revokeSellerAccess(editing.id))} className="btn-base btn-secondary btn-sm">Revogar acesso</button>
+                  : <button type="button" disabled={pending || !editing.active} onClick={() => runAccessAction(() => linkExistingSellerAccess(editing.id, editing.user_id!))} className="btn-base btn-primary btn-sm disabled:opacity-50">Concluir ou reativar acesso</button>}
+              </div>
+            )}
+          </fieldset><fieldset className="grid gap-4 rounded-xl border border-slate-200 p-4 sm:grid-cols-2 lg:grid-cols-3">
             <legend className="px-2 text-sm font-bold">Regras de comissão futuras</legend>
             <label className={label}>
               Meta mensal de instalações

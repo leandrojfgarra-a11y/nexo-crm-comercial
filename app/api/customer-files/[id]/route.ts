@@ -1,13 +1,15 @@
 import type { NextRequest } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { isUuid, PRIVATE_CUSTOMER_BUCKET } from '@/lib/customer-files'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveAdministrativeCommercialActor } from '@/lib/tenant/commercial-authorization.server'
+import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   if (!isUuid(id)) return new Response('Not found', { status: 404 })
   const supabase = await createAdminClient()
-  const tenant = await resolveTenantContext(supabase)
+  const { tenant, actor } = await resolveAdministrativeCommercialActor(supabase)
+  assertAdministrativeOperation(actor)
   const kind = request.nextUrl.searchParams.get('type') === 'contract' ? 'contract' : 'document'
   const query = kind === 'document'
     ? supabase.from('customer_documents').select('storage_path,original_file_name,mime_type,deleted_at').eq('id', id).eq('company_id', tenant.companyId).maybeSingle()

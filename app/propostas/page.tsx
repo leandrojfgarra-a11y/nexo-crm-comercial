@@ -1,9 +1,9 @@
 import Link from 'next/link'
 import { PageHeader, Panel, table, th, td } from '@/components/ui'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { hasProductCatalogSchema } from '@/lib/product-catalog'
 import { hasProposalBrandingSchema, hasProposalPricingSchema } from '@/lib/proposal-schema'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
 
 type SearchParams = Promise<{ q?: string; status?: string }>
 type ProposalListItem = { id: string; proposalNumber: string; customerName: string; opportunityId: string | null; status: string; validUntil: string | null; version: number; title: string; total: number | null; monthlyTotal: number; updatedAt: string }
@@ -13,14 +13,17 @@ const statusColors: Record<string, string> = { draft: 'bg-slate-50 text-slate-60
 
 export default async function ProposalsPage({ searchParams }: { searchParams: SearchParams }) {
   const params = await searchParams
-  const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const supabase = await createClient()
+  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
+  const { companyId } = tenant
   const db = supabase as any
   const [productPricingReady, proposalPricingReady, proposalTemplateReady] = await Promise.all([hasProductCatalogSchema(supabase), hasProposalPricingSchema(supabase), hasProposalBrandingSchema(supabase)])
   const [customersResult, opportunitiesResult, productsResult, proposalsResult] = await Promise.all([
     supabase.from('customers').select('id,person_id,status').eq('company_id', companyId).eq('status', 'active').order('created_at', { ascending: false }).limit(1000),
     supabase.from('opportunities').select('id,person_id,title,status').eq('company_id', companyId).eq('status', 'open').order('updated_at', { ascending: false }).limit(1000),
-    db.from('products').select(productPricingReady ? 'id,name,kind,description,reference_price,default_installation_value,default_monthly_value,active' : 'id,name,kind,description,reference_price,active').eq('company_id', companyId).eq('active', true).order('name').limit(2000),
+    actor.isAdministrator
+      ? db.from('products').select(productPricingReady ? 'id,name,kind,description,reference_price,default_installation_value,default_monthly_value,active' : 'id,name,kind,description,reference_price,active').eq('company_id', companyId).eq('active', true).order('name').limit(2000)
+      : db.from('seller_active_products').select('id,name,kind,description,reference_price,default_installation_value,default_monthly_value,active').eq('company_id', companyId).order('name').limit(2000),
     supabase.from('proposals').select('id,customer_id,opportunity_id,proposal_number,status,valid_until,current_version,created_at,updated_at').eq('company_id', companyId).order('updated_at', { ascending: false }).limit(1000),
   ])
 

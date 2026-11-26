@@ -1,4 +1,6 @@
-import { createTenantClient } from '@/lib/tenant/authorized-client'
+import { createClient } from '@/lib/supabase/server'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { applyCommercialReadScope, applyCommercialSellerScope, resolveCommercialSellerFilter } from '@/lib/tenant/commercial-authorization'
 import { DashboardFilters } from '@/components/dashboard-filters'
 import { ManagerDashboard, type DashboardMetrics, type GoalProgress, type ManagerChartPoint, type SellerResult } from '@/components/manager-dashboard'
 import { PageHeader } from '@/components/ui'
@@ -42,46 +44,51 @@ function weeklyPoints(sales:ActiveSale[],start:string,end:string):ManagerChartPo
 
 export default async function Dashboard({searchParams}:{searchParams:SearchParams}){
   const params=await searchParams;const today=new Date();const thisMonth=currentMonthKey(today)
-  const {supabase,tenant}=await createTenantClient()
+  const supabase=await createClient()
+  const {tenant,actor}=await resolveCommercialModuleActor(supabase)
   const companyId=tenant.companyId
   const [sellerBase,sellerRulesResult]=await Promise.all([
-    supabase.from('sellers').select('id,name,active').eq('company_id',companyId).order('name').limit(5000),
-    supabase.from('sellers').select('id,name,installation_commission_percent,monthly_commission_percent,monthly_commission_mode,monthly_commission_competencies').eq('company_id',companyId),
+    applyCommercialReadScope(supabase.from('sellers').select('id,name,active'),actor,'id').order('name').limit(5000),
+    actor.isAdministrator
+      ? applyCommercialReadScope(supabase.from('sellers').select('id,name,installation_commission_percent,monthly_commission_percent,monthly_commission_mode,monthly_commission_competencies'),actor,'id')
+      : (supabase as any).from('seller_commercial_commission_rules').select('id,name,installation_commission_percent,monthly_commission_percent,monthly_commission_mode,monthly_commission_competencies').eq('company_id',companyId).eq('id',actor.sellerId!).limit(1),
   ])
   const sellerOptions=(sellerBase.data??[]) as {id:string;name:string;active:boolean}[]
   const sellerName=new Map(sellerOptions.map(s=>[s.id,s.name]))
-  const productResult=await supabase.from('products').select('id,name').eq('company_id',companyId).limit(10000)
+  const productResult=actor.isAdministrator
+    ? await supabase.from('products').select('id,name').eq('company_id',companyId).limit(10000)
+    : await (supabase as any).from('seller_active_products').select('id,name').eq('company_id',companyId).limit(10000)
   const productName=new Map(((productResult.data??[]) as DashboardProduct[]).map(product=>[product.id,product.name]))
   const mode=params.mode==='custom'?'custom':'month';const requestedMonth=monthPattern.test(params.month??'')?params.month!:thisMonth
   let startDate=mode==='custom'&&validDate(params.start??'')?params.start!:firstOfMonth(requestedMonth)
   let endDate=mode==='custom'&&validDate(params.end??'')?params.end!:new Date(Date.UTC(Number(requestedMonth.slice(0,4)),Number(requestedMonth.slice(5,7)),0)).toISOString().slice(0,10)
   let filterError:string|null=null
   if(mode==='custom'&&(!validDate(params.start??'')||!validDate(params.end??'')||params.start!>params.end!)){filterError='Informe um intervalo válido. Os dados foram carregados para o mês atual.';startDate=firstOfMonth(thisMonth);endDate=new Date(Date.UTC(Number(thisMonth.slice(0,4)),Number(thisMonth.slice(5,7)),0)).toISOString().slice(0,10)}
-  const sellerId=params.seller&&sellerOptions.some(s=>s.id===params.seller)?params.seller:''
-  if(params.seller&&!sellerId)filterError='O vendedor selecionado não foi encontrado; o painel mostra todos os vendedores.'
+  const requestedSellerId=resolveCommercialSellerFilter(actor,params.seller)
+  const sellerId=actor.isAdministrator
+    ? requestedSellerId&&sellerOptions.some(s=>s.id===requestedSellerId)?requestedSellerId:''
+    : actor.sellerId!
+  if(actor.isAdministrator&&params.seller&&!sellerId)filterError='O vendedor selecionado não foi encontrado; o painel mostra todos os vendedores.'
   const startAt=spStart(startDate),endAt=spStart(plusDays(endDate,1))
   const trendStart=mode==='month'?spStart(firstOfMonth(addMonths(requestedMonth,-5))):startAt
 
   const opportunityPage=allPages<Opportunity>((from,to)=>{
-    let q=supabase.from('opportunities').select('id,status,seller_id,opened_at,installation_value,monthly_value').eq('company_id',companyId).gte('opened_at',startDate).lte('opened_at',endDate).order('opened_at').range(from,to)
+    let q=applyCommercialReadScope(supabase.from('opportunities').select('id,status,seller_id,opened_at,installation_value,monthly_value'),actor).gte('opened_at',startDate).lte('opened_at',endDate).order('opened_at').range(from,to)
     if(sellerId)q=q.eq('seller_id',sellerId);return q
   })
   const currentOpenOpportunityPage=allPages<Opportunity>((from,to)=>{
-    let q=supabase.from('opportunities').select('id,status,seller_id,opened_at,installation_value,monthly_value').eq('company_id',companyId).eq('status','open').order('opened_at').range(from,to)
+    let q=applyCommercialReadScope(supabase.from('opportunities').select('id,status,seller_id,opened_at,installation_value,monthly_value'),actor).eq('status','open').order('opened_at').range(from,to)
     if(sellerId)q=q.eq('seller_id',sellerId);return q
   })
   const proposalPage=allPages<Proposal>((from,to)=>supabase.from('proposals').select('id,opportunity_id,status,created_at').eq('company_id',companyId).gte('created_at',startAt).lt('created_at',endAt).order('created_at').range(from,to))
-  const salesPage=allPages<ActiveSale>((from,to)=>{
-    let q=supabase.from('active_closed_sales').select('id,opportunity_id,seller_id,seller_name_snapshot,effective_closed_at,cycle_number,installation_value,monthly_value').gte('effective_closed_at',trendStart).lt('effective_closed_at',endAt).order('effective_closed_at').range(from,to)
-    return q
-  })
-  const goalsPage=allPages<Goal>((from,to)=>supabase.from('commercial_goals').select('id,period_month,goal_type,seller_id,product_id,category_name,quantity_target').eq('company_id',companyId).gte('period_month',firstOfMonth(startDate.slice(0,7))).lte('period_month',firstOfMonth(endDate.slice(0,7))).order('period_month').range(from,to))
+  const salesPage=allPages<ActiveSale>((from,to)=>applyCommercialSellerScope(supabase.from('active_closed_sales').select('id,opportunity_id,seller_id,seller_name_snapshot,effective_closed_at,cycle_number,installation_value,monthly_value'),actor).gte('effective_closed_at',trendStart).lt('effective_closed_at',endAt).order('effective_closed_at').range(from,to))
+  const goalsPage=allPages<Goal>((from,to)=>applyCommercialReadScope(supabase.from('commercial_goals').select('id,period_month,goal_type,seller_id,product_id,category_name,quantity_target'),actor).gte('period_month',firstOfMonth(startDate.slice(0,7))).lte('period_month',firstOfMonth(endDate.slice(0,7))).order('period_month').range(from,to))
   const [opportunityResult,currentOpenResult,proposalResult,salesResult,goalResult]=await Promise.all([opportunityPage,currentOpenOpportunityPage,proposalPage,salesPage,goalsPage])
   const closedSales=salesResult.rows
   const closedOpportunityIds=[...new Set(closedSales.map(sale=>sale.opportunity_id))]
   const currentWonPages=await Promise.all(Array.from({length:Math.ceil(closedOpportunityIds.length/500)},(_,index)=>{
     const ids=closedOpportunityIds.slice(index*500,(index+1)*500)
-    return allPages<CurrentWonOpportunity>((from,to)=>supabase.from('opportunities').select('id,seller_id,installation_value,monthly_value').eq('company_id',companyId).in('id',ids).eq('status','won').range(from,to))
+    return allPages<CurrentWonOpportunity>((from,to)=>applyCommercialReadScope(supabase.from('opportunities').select('id,seller_id,installation_value,monthly_value'),actor).in('id',ids).eq('status','won').range(from,to))
   }))
   const currentWonError=currentWonPages.find(result=>result.error)?.error??null
   const currentWonById=new Map(currentWonPages.flatMap(result=>result.rows).map(opportunity=>[opportunity.id,opportunity]))
@@ -100,6 +107,7 @@ export default async function Dashboard({searchParams}:{searchParams:SearchParam
   if(currentWonError)errors.push('Não foi possível sincronizar os valores atuais das oportunidades concluídas.')
   if(goalResult.error)errors.push('Metas indisponíveis. Confirme a migration 010.')
   if(sellerRulesResult.error)errors.push('Estimativas de comissão indisponíveis; as regras de vendedor não puderam ser consultadas.')
+  if(!actor.isAdministrator)errors.push('Comissões individuais aguardam uma projeção segura das regras do vendedor no banco.')
   if(filterError)errors.push(filterError)
 
   const opportunities=opportunityResult.rows

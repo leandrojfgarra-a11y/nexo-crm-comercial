@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { createAuthAdminClient } from '@/lib/supabase/admin-auth'
+import { getAuthCallbackUrl } from '@/lib/auth/callback-url'
 
 const hasAdminKey = () => Boolean(process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY)
 
@@ -61,8 +62,12 @@ export async function inviteTeamUser(formData: FormData) {
     companyId = target.id
   }
 
+  let redirectTo: string
+  try { redirectTo = getAuthCallbackUrl() }
+  catch { redirect('/usuarios?status=invite_redirect_invalid') }
   const { data, error } = await authAdmin.auth.admin.inviteUserByEmail(email, {
     data: { full_name: name || email.split('@')[0] },
+    redirectTo,
   })
   if (error || !data.user) redirect(`/usuarios?status=${error?.code === 'email_exists' ? 'exists' : 'invite_error'}`)
 

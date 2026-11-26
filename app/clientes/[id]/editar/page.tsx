@@ -5,14 +5,17 @@ import { PageHeader } from '@/components/ui'
 import { hasBusinessActivitySchema, hasCompleteAccountantSchema, hasCompleteCustomerSchema, hasCustomerProductSchema } from '@/lib/customer-schema'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { isUuid } from '@/lib/customer-files'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveAdministrativeCommercialActor } from '@/lib/tenant/commercial-authorization.server'
+import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
 import { hasProductCatalogSchema } from '@/lib/product-catalog'
 
 export default async function EditCustomerPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   if (!isUuid(id)) notFound()
   const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const { tenant, actor } = await resolveAdministrativeCommercialActor(supabase)
+  assertAdministrativeOperation(actor)
+  const { companyId } = tenant
   const customerProductSchemaReady = await hasCustomerProductSchema(supabase)
   const [{ data: customer }, schemaReady, businessActivityReady, { data: sellers }, catalogReady, productsResult, customerProductsResult] = await Promise.all([
     supabase.from('customers').select('*,people(*)').eq('id', id).eq('company_id', companyId).maybeSingle(),

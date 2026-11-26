@@ -49,12 +49,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [dark, setDark] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const pathname = usePathname()
+  const [commercialAccess, setCommercialAccess] = useState<{ role: 'owner' | 'admin' | 'seller'; enabled: boolean } | null>(null)
   const mobileNavTriggerRef = useRef<HTMLButtonElement>(null)
   const mobileNavCloseRef = useRef<HTMLButtonElement>(null)
   const mobileNavPanelRef = useRef<HTMLElement>(null)
   const mobileNavWasOpenRef = useRef(false)
   const mobileNavOpenedPathRef = useRef<string | null>(null)
   const mobileNavCloseReasonRef = useRef<'dismiss' | 'navigation'>('dismiss')
+
+  useEffect(() => {
+    if (['/login', '/cadastro-empresa', '/auth/callback', '/primeiro-acesso'].includes(pathname)) {
+      setCommercialAccess(null)
+      return
+    }
+    const controller = new AbortController()
+    fetch('/api/commercial-context', { cache: 'no-store', signal: controller.signal })
+      .then(async response => response.ok ? response.json() : null)
+      .then(result => {
+        if (result && ['owner', 'admin', 'seller'].includes(result.role)) {
+          setCommercialAccess({ role: result.role, enabled: result.enabled === true })
+        } else setCommercialAccess(null)
+      })
+      .catch(() => setCommercialAccess(null))
+    return () => controller.abort()
+  }, [pathname])
 
   function closeMobileMenu(reason: 'dismiss' | 'navigation' = 'dismiss') {
     mobileNavCloseReasonRef.current = reason
@@ -136,7 +154,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     })
   }
 
-  const navItems = () => nav.map(group => <section key={group.title}>
+  const sellerAllowedPaths = new Set(['/', '/funil', '/clientes', '/leads', '/agenda', '/oportunidades', '/propostas', '/produtos', '/metas', '/comissoes'])
+  const visibleNav = !commercialAccess?.enabled
+    ? []
+    : commercialAccess.role === 'seller'
+      ? nav.map(group => ({ ...group, links: group.links.filter(([, href]) => sellerAllowedPaths.has(href)) })).filter(group => group.links.length > 0)
+      : nav
+  const navItems = () => visibleNav.map(group => <section key={group.title}>
     <p className="mb-1.5 mt-3 px-2 text-[10px] font-bold tracking-[.14em] text-white/45">{group.title}</p>
     <div className="space-y-0.5">{group.links.map(([label, href]) => {
       const active = pathname === href || (href !== '/' && pathname.startsWith(href))
@@ -147,7 +171,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     })}</div>
   </section>)
 
-  if (pathname === '/login' || pathname === '/cadastro-empresa') return children
+  if (pathname === '/login' || pathname === '/cadastro-empresa' || pathname === '/auth/callback' || pathname === '/primeiro-acesso') return children
   if (pathname.startsWith('/p/')) return children
   // A rota de impressão deve conter somente o documento comercial.
   if (/^\/propostas\/[^/]+\/imprimir$/.test(pathname)) return children

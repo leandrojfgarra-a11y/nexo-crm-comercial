@@ -1,6 +1,7 @@
 import { PageHeader } from '@/components/ui'
 import { CommercialGoals, type GoalProduct, type GoalRow, type GoalSeller } from '@/components/commercial-goals'
-import { createTenantClient } from '@/lib/tenant/authorized-client'
+import { createClient } from '@/lib/supabase/server'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
 
 type SearchParams=Promise<{month?:string}>
 const monthPattern=/^\d{4}-(0[1-9]|1[0-2])$/
@@ -17,7 +18,35 @@ export default async function GoalsPage({searchParams}:{searchParams:SearchParam
   const rangeStart=new Date(`${period}-01T00:00:00-03:00`).toISOString()
   const rangeEnd=new Date(Date.UTC(nextMonth.getUTCFullYear(),nextMonth.getUTCMonth(),1,3)).toISOString()
   const trendStart=new Date(Date.UTC(year,monthNumber-6,1,3)).toISOString()
-  const {supabase,tenant}=await createTenantClient()
+  const periodOf=(timestamp:string)=>{
+    const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit'}).formatToParts(new Date(timestamp))
+    return `${parts.find(p=>p.type==='year')?.value}-${parts.find(p=>p.type==='month')?.value}`
+  }
+  const supabase=await createClient()
+  const {tenant,actor}=await resolveCommercialModuleActor(supabase)
+  if (!actor.isAdministrator) {
+    const [goalResult, salesResult] = await Promise.all([
+      supabase.from('commercial_goals').select('id,period_month,quantity_target').eq('company_id',tenant.companyId).eq('goal_type','seller').eq('seller_id',actor.sellerId!).eq('period_month',`${period}-01`).order('period_month'),
+      supabase.from('active_closed_sales').select('id,effective_closed_at,cycle_number').eq('company_id',tenant.companyId).eq('seller_id',actor.sellerId!).gte('effective_closed_at',trendStart).lt('effective_closed_at',rangeEnd).order('effective_closed_at'),
+    ])
+    const ownSales= salesResult.data ?? []
+    const currentSales=ownSales.filter(s=>periodOf(s.effective_closed_at)===period)
+    const ownGoals=goalResult.data ?? []
+    return <>
+      <PageHeader eyebrow="Planejamento comercial" title="Minhas metas" subtitle={`Acompanhe suas metas e vendas WON vigentes em ${fmtMonth(period)}.`}/>
+      <form method="get" className="mb-5 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-surface p-4">
+        <label className="grid gap-1 text-sm font-medium">Mês de referência<input type="month" name="month" defaultValue={period} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"/></label>
+        <button className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold">Filtrar</button>
+      </form>
+      {goalResult.error || salesResult.error
+        ? <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">Não foi possível carregar suas metas e vendas autorizadas.</p>
+        : <section className="grid gap-4 sm:grid-cols-2">
+          <article className="rounded-xl border border-slate-200 bg-surface p-4"><p className="text-sm text-muted">Vendas WON vigentes no mês</p><p className="mt-1 text-2xl font-bold">{currentSales.length}</p></article>
+          {ownGoals.map(goal=><article key={goal.id} className="rounded-xl border border-slate-200 bg-surface p-4"><p className="text-sm text-muted">Meta do mês</p><p className="mt-1 text-2xl font-bold">{goal.quantity_target}</p><p className="mt-1 text-sm">{currentSales.length} de {goal.quantity_target} vendas</p><p className="mt-2 text-xs text-muted">{goal.quantity_target ? Math.min(100,Math.round(currentSales.length/goal.quantity_target*100)) : currentSales.length ? 100 : 0}% atingido</p></article>)}
+          {!ownGoals.length && <p className="text-sm text-muted">Nenhuma meta individual cadastrada para este mês.</p>}
+        </section>}
+    </>
+  }
   const [goalResult,sellerResult,productResult]=await Promise.all([
     supabase.from('commercial_goals').select('id,period_month,goal_type,seller_id,product_id,category_name,quantity_target').eq('company_id',tenant.companyId).eq('period_month',`${period}-01`).order('goal_type'),
     supabase.from('sellers').select('id,name,active').eq('company_id',tenant.companyId).order('name'),
@@ -34,10 +63,6 @@ export default async function GoalsPage({searchParams}:{searchParams:SearchParam
     if(error){salesError='Não foi possível apurar as vendas vigentes. Confirme se a migration 009 e a view active_closed_sales estão disponíveis.';break}
     allSales=allSales.concat(data??[])
     if((data??[]).length<1000)break
-  }
-  const periodOf=(timestamp:string)=>{
-    const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit'}).formatToParts(new Date(timestamp))
-    return `${parts.find(p=>p.type==='year')?.value}-${parts.find(p=>p.type==='month')?.value}`
   }
   const dayOf=(timestamp:string)=>Number(new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',day:'2-digit'}).format(new Date(timestamp)))
   const rawSales=allSales.filter(s=>periodOf(s.effective_closed_at)===period)

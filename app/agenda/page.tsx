@@ -175,7 +175,7 @@ export default async function AgendaPage({ searchParams }: { searchParams: Promi
         contacts={contactOptions}
         services={serviceOptions}
         members={memberOptions}
-        canCreate={schemaReady}
+        canCreate={schemaReady && isAdminOrOwner}
         canEdit={schemaReady && isAdminOrOwner}
         canDelete={schemaReady && isAdminOrOwner}
         today={todayStr}

@@ -2,11 +2,14 @@ import { PageHeader } from '@/components/ui'
 import { HistoricalCustomerImport } from '@/components/historical-customer-import'
 import { hasHistoricalCustomerImportSchema } from '@/lib/customer-schema'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveAdministrativeCommercialActor } from '@/lib/tenant/commercial-authorization.server'
+import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
 
 export default async function ImportHistoricalCustomersPage() {
   const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const { tenant, actor } = await resolveAdministrativeCommercialActor(supabase)
+  assertAdministrativeOperation(actor)
+  const { companyId } = tenant
   const [schemaReady, productResult] = await Promise.all([
     hasHistoricalCustomerImportSchema(supabase),
     supabase.from('products').select('id,name,internal_code,active').eq('company_id', companyId).order('name').limit(1000),

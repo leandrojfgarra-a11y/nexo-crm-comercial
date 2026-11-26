@@ -1,15 +1,16 @@
 import { notFound } from 'next/navigation'
 import { ProposalDetail, type ProposalDetailData } from '@/components/proposal-detail'
 import type { ProposalCustomer, ProposalDraftItem, ProposalOpportunity, ProposalProduct } from '@/components/proposal-editor'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { hasProductCatalogSchema } from '@/lib/product-catalog'
 import { hasProposalBrandingSchema, hasProposalPricingSchema } from '@/lib/proposal-schema'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
 
 export default async function ProposalPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const supabase = await createClient()
+  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
+  const { companyId } = tenant
   const db = supabase as any
   const { data: proposal, error } = await supabase.from('proposals').select('id,customer_id,opportunity_id,proposal_number,status,valid_until,current_version').eq('id', id).eq('company_id', companyId).maybeSingle()
   if (error || !proposal || !proposal.current_version) notFound()
@@ -18,15 +19,17 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
   const [{ data: customerRow }, { data: versions }, { data: links }, { data: acceptances }] = await Promise.all([
     supabase.from('customers').select('id,person_id').eq('company_id', companyId).eq('id', proposal.customer_id).maybeSingle(),
     db.from('proposal_versions').select(versionColumns).eq('company_id', companyId).eq('proposal_id', id).order('version', { ascending: false }),
-    supabase.from('proposal_links').select('expires_at').eq('company_id', companyId).eq('proposal_id', id).is('revoked_at', null).gt('expires_at', new Date().toISOString()).order('expires_at', { ascending: false }).limit(1),
-    supabase.from('proposal_acceptances').select('id,version_id,status,declared_name,declared_email,declared_at,reviewed_at').eq('company_id', companyId).eq('proposal_id', id).order('declared_at', { ascending: false }).limit(100),
+    actor.isAdministrator ? supabase.from('proposal_links').select('expires_at').eq('company_id', companyId).eq('proposal_id', id).is('revoked_at', null).gt('expires_at', new Date().toISOString()).order('expires_at', { ascending: false }).limit(1) : Promise.resolve({ data: [] }),
+    actor.isAdministrator ? supabase.from('proposal_acceptances').select('id,version_id,status,declared_name,declared_email,declared_at,reviewed_at').eq('company_id', companyId).eq('proposal_id', id).order('declared_at', { ascending: false }).limit(100) : Promise.resolve({ data: [] }),
   ])
   if (!customerRow || !versions?.length) notFound()
   const productPricingReady = await hasProductCatalogSchema(supabase)
   const [{ data: person }, { data: opportunityRows }, { data: productRows }, { data: acceptanceVersions }] = await Promise.all([
     supabase.from('people').select('id,name,trade_name,email,phone').eq('company_id', companyId).eq('id', customerRow.person_id).maybeSingle(),
     supabase.from('opportunities').select('id,person_id,title,status').eq('company_id', companyId).eq('person_id', customerRow.person_id).order('updated_at', { ascending: false }),
-    db.from('products').select(productPricingReady ? 'id,name,kind,description,reference_price,default_installation_value,default_monthly_value,active' : 'id,name,kind,description,reference_price,active').eq('company_id', companyId).order('name'),
+    actor.isAdministrator
+      ? db.from('products').select(productPricingReady ? 'id,name,kind,description,reference_price,default_installation_value,default_monthly_value,active' : 'id,name,kind,description,reference_price,active').eq('company_id', companyId).order('name')
+      : db.from('seller_active_products').select('id,name,kind,description,reference_price,default_installation_value,default_monthly_value,active').eq('company_id', companyId).order('name'),
     acceptances?.length ? supabase.from('proposal_versions').select('id,version').eq('company_id', companyId).in('id', acceptances.map(row => row.version_id)) : Promise.resolve({ data: [], error: null }),
   ])
   if (!person) notFound()
@@ -54,5 +57,5 @@ export default async function ProposalPage({ params }: { params: Promise<{ id: s
     acceptances: (acceptances ?? []).map(row => ({ id: row.id, version: versionById.get(row.version_id) ?? 0, status: row.status, declaredName: row.declared_name, declaredEmail: row.declared_email, declaredAt: row.declared_at, reviewedAt: row.reviewed_at })),
     activeLinkExpiry: links?.[0]?.expires_at ?? null, opportunities, products, pricingReady, templateReady,
   }
-  return <ProposalDetail data={data} />
+  return <ProposalDetail data={data} canManage={actor.isAdministrator} canCreateVersion />
 }

@@ -5,7 +5,9 @@ type LoginPageProps = { searchParams: Promise<{ reason?: string | string[] }> }
 
 const messages: Record<string, string> = {
   invalid: 'E-mail ou senha inválidos. Confira os dados e tente novamente.',
-  denied: 'Esta conta não tem autorização de administrador para acessar o Nexo CRM.',
+  denied: 'Esta conta não possui um vínculo empresarial válido ou autorização para acessar o Nexo CRM. Fale com o administrador.',
+  access_pending: 'Seu acesso comercial foi provisionado, mas ainda não foi liberado pela empresa. Entre em contato com o administrador.',
+  invite_invalid: 'Este convite é inválido, expirou ou já foi utilizado. Solicite um novo convite ao administrador.',
   session: 'Sua sessão expirou ou não pôde ser validada. Entre novamente.',
   logout: 'Você saiu do Nexo CRM com segurança.',
 }

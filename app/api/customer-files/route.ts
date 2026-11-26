@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { DOCUMENT_CATEGORIES, isUuid, PRIVATE_CUSTOMER_BUCKET, safeOriginalName, validateCustomerFile } from '@/lib/customer-files'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveAdministrativeCommercialActor } from '@/lib/tenant/commercial-authorization.server'
+import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
 
 const contractStatuses = ['draft','sent','awaiting_signature','signed','active','closed','cancelled']
 const uuidLike = (value: string) => isUuid(value)
@@ -22,7 +23,8 @@ export async function POST(request: NextRequest) {
   if (!uuidLike(customerId)) return NextResponse.redirect(new URL('/clientes', request.url), 303)
 
   const supabase = await createAdminClient()
-  const tenant = await resolveTenantContext(supabase)
+  const { tenant, actor } = await resolveAdministrativeCommercialActor(supabase)
+  assertAdministrativeOperation(actor)
   const { data: customer, error: customerError } = await supabase.from('customers').select('id').eq('id', customerId).eq('company_id', tenant.companyId).maybeSingle()
   if (customerError || !customer) return back(request, customerId, tab, 'customer-not-found')
   const storage = supabase.storage.from(PRIVATE_CUSTOMER_BUCKET)

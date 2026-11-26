@@ -5,7 +5,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { hasProductCatalogSchema } from '@/lib/product-catalog'
 import { isUuid, parseMoney } from '@/lib/sales-funnel'
-import { resolveTenantContext, TenantContextError } from '@/lib/tenant/context'
+import { resolveAdministrativeCommercialActor } from '@/lib/tenant/commercial-authorization.server'
+import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
+import { TenantContextError } from '@/lib/tenant/context'
 
 export type ProductActionResult = { ok: boolean; message: string }
 export type ProductInput = {
@@ -19,9 +21,11 @@ type CatalogContext = { supabase: SupabaseClient; companyId: string } | { error:
 
 async function catalogContext(): Promise<CatalogContext> {
   const supabase = await createAdminClient()
-  let tenant: Awaited<ReturnType<typeof resolveTenantContext>>
+  let tenant: Awaited<ReturnType<typeof resolveAdministrativeCommercialActor>>['tenant']
   try {
-    tenant = await resolveTenantContext(supabase)
+    const context = await resolveAdministrativeCommercialActor(supabase)
+    assertAdministrativeOperation(context.actor)
+    tenant = context.tenant
   } catch (error) {
     if (error instanceof TenantContextError) return { error: fail(`${error.message} Nenhuma alteração foi feita.`) }
     throw error
@@ -71,4 +75,31 @@ export async function setProductActive(id: string, currentActive: boolean): Prom
   if (error || !data) return fail(error?.message ?? 'O status foi alterado em outra solicitação. Atualize a lista.')
   revalidatePath('/produtos'); revalidatePath('/funil'); revalidatePath('/leads')
   return { ok: true, message: currentActive ? 'Item inativado sem remover vínculos.' : 'Item ativado.' }
+}
+
+export async function deleteProduct(id: string): Promise<ProductActionResult> {
+  const context = await catalogContext()
+  if ('error' in context) return context.error
+  if (!isUuid(id)) return fail('Produto inválido.')
+
+  const { data, error } = await context.supabase.rpc('delete_product_if_unlinked', { p_product_id: id })
+  if (error) {
+    const code = String(error.code ?? '')
+    const message = String(error.message ?? '')
+    if (code === 'PGRST202' || code === '42883' || /delete_product_if_unlinked|could not find the function|function .* does not exist/i.test(message)) {
+      return fail('Exclusão indisponível: a função de exclusão segura ainda não está aplicada no banco. Aplique a migration 202611180001 antes de tentar excluir. Nenhuma exclusão direta foi realizada.')
+    }
+    return fail('Não foi possível concluir a exclusão no momento. Tente novamente ou utilize Inativar.')
+  }
+
+  const row = (Array.isArray(data) ? data[0] : data) as { ok?: boolean; code?: string; message?: string } | null
+  if (!row || typeof row.ok !== 'boolean') {
+    return fail('Não foi possível concluir a exclusão no momento. Tente novamente ou utilize Inativar.')
+  }
+  if (!row.ok) {
+    return fail(row.message || 'Não foi possível excluir este item. Utilize Inativar.')
+  }
+
+  revalidatePath('/produtos'); revalidatePath('/funil'); revalidatePath('/leads')
+  return { ok: true, message: row.message || 'Produto/serviço excluído definitivamente.' }
 }

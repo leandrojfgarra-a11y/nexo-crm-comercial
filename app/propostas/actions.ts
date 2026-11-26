@@ -4,8 +4,10 @@ import { randomBytes, createHash } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { hasProposalBrandingSchema, hasProposalPricingSchema } from '@/lib/proposal-schema'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveAdministrativeCommercialActor, resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
 
 export type ProposalActionResult = { ok: boolean; message: string; proposalId?: string; urlPath?: string }
 type ProposalItemInput = { productId?: string; description: string; quantity: string; installationPrice: string; extraDescription: string; extraPrice: string; monthlyPrice: string; optional?: boolean }
@@ -95,9 +97,26 @@ async function insertVersion(supabase: SupabaseClient, companyId: string, propos
 }
 
 export async function createProposal(input: ProposalInput): Promise<ProposalActionResult> {
+  const session = await createClient()
+  try {
+    const { tenant, actor } = await resolveCommercialModuleActor(session)
+    if (!actor.isAdministrator) {
+      const parsed = values(input)
+      if (parsed.error || !parsed.value) return fail(parsed.error ?? 'Revise os dados da proposta.')
+      if (!(await hasProposalPricingSchema(session)) || !(await hasProposalBrandingSchema(session))) return fail('O catálogo de propostas ainda não está pronto para criação segura.')
+      const { data: proposalId, error } = await session.rpc('commercial_seller_save_proposal', {
+        p_proposal_id: null, p_customer_id: parsed.value.customerId, p_opportunity_id: parsed.value.opportunityId,
+        p_payload: parsed.value,
+      })
+      if (error || !proposalId) return fail('Não foi possível criar a proposta nesta carteira. Verifique a oportunidade, o cliente e os produtos autorizados.')
+      revalidatePath('/propostas'); revalidatePath('/clientes')
+      return { ok: true, message: 'Proposta criada como rascunho.', proposalId }
+    }
+    void tenant
+  } catch { return fail('Acesso comercial indisponível para esta operação.') }
   const supabase = await admin()
-  let tenant: Awaited<ReturnType<typeof resolveTenantContext>>
-  try { tenant = await resolveTenantContext(supabase) } catch { return fail('Não foi possível confirmar a empresa ativa.') }
+  let tenant: Awaited<ReturnType<typeof resolveAdministrativeCommercialActor>>['tenant']
+  try { const context = await resolveAdministrativeCommercialActor(supabase); assertAdministrativeOperation(context.actor); tenant = context.tenant } catch { return fail('Não foi possível confirmar a empresa ativa.') }
   if (!(await hasProposalPricingSchema(supabase))) return fail('Aplique manualmente a migration 202611020002_proposal_recurring_prices.sql antes de gravar preços separados.')
   if (!(await hasProposalBrandingSchema(supabase))) return fail('Aplique manualmente a migration 202611050002_proposal_branding_and_backup.sql antes de gravar o modelo visual da proposta.')
   const parsed = values(input)
@@ -123,9 +142,27 @@ export async function createProposal(input: ProposalInput): Promise<ProposalActi
 }
 
 export async function createProposalVersion(proposalId: string, input: ProposalInput): Promise<ProposalActionResult> {
+  const session = await createClient()
+  try {
+    const { tenant, actor } = await resolveCommercialModuleActor(session)
+    if (!actor.isAdministrator) {
+      if (!uuid.test(proposalId)) return fail('Proposta inválida.')
+      const parsed = values(input)
+      if (parsed.error || !parsed.value) return fail(parsed.error ?? 'Revise os dados da proposta.')
+      if (!(await hasProposalPricingSchema(session)) || !(await hasProposalBrandingSchema(session))) return fail('O catálogo de propostas ainda não está pronto para criar versões.')
+      const { data: savedId, error } = await session.rpc('commercial_seller_save_proposal', {
+        p_proposal_id: proposalId, p_customer_id: parsed.value.customerId, p_opportunity_id: parsed.value.opportunityId,
+        p_payload: parsed.value,
+      })
+      if (error || savedId !== proposalId) return fail('Não foi possível criar a versão. A proposta, oportunidade ou cliente pode estar fora da sua carteira.')
+      revalidatePath(`/propostas/${proposalId}`); revalidatePath('/propostas')
+      return { ok: true, message: 'Nova versão salva como rascunho.' }
+    }
+    void tenant
+  } catch { return fail('Acesso comercial indisponível para esta operação.') }
   const supabase = await admin()
-  let tenant: Awaited<ReturnType<typeof resolveTenantContext>>
-  try { tenant = await resolveTenantContext(supabase) } catch { return fail('Não foi possível confirmar a empresa ativa.') }
+  let tenant: Awaited<ReturnType<typeof resolveAdministrativeCommercialActor>>['tenant']
+  try { const context = await resolveAdministrativeCommercialActor(supabase); assertAdministrativeOperation(context.actor); tenant = context.tenant } catch { return fail('Não foi possível confirmar a empresa ativa.') }
   if (!(await hasProposalPricingSchema(supabase))) return fail('Aplique manualmente a migration 202611020002_proposal_recurring_prices.sql antes de criar uma nova versão.')
   if (!(await hasProposalBrandingSchema(supabase))) return fail('Aplique manualmente a migration 202611050002_proposal_branding_and_backup.sql antes de criar uma nova versão visual.')
   if (!uuid.test(proposalId)) return fail('Proposta inválida.')
@@ -156,8 +193,8 @@ export async function createProposalVersion(proposalId: string, input: ProposalI
 
 export async function updateProposalStatus(proposalId: string, status: 'sent' | 'cancelled'): Promise<ProposalActionResult> {
   const supabase = await admin()
-  let tenant: Awaited<ReturnType<typeof resolveTenantContext>>
-  try { tenant = await resolveTenantContext(supabase) } catch { return fail('Não foi possível confirmar a empresa ativa.') }
+  let tenant: Awaited<ReturnType<typeof resolveAdministrativeCommercialActor>>['tenant']
+  try { const context = await resolveAdministrativeCommercialActor(supabase); assertAdministrativeOperation(context.actor); tenant = context.tenant } catch { return fail('Não foi possível confirmar a empresa ativa.') }
   if (!uuid.test(proposalId)) return fail('Proposta inválida.')
   if (!['sent', 'cancelled'].includes(status)) return fail('Status de proposta inválido.')
   const { data: proposal, error } = await supabase.from('proposals').select('id,status,current_version').eq('id', proposalId).eq('company_id', tenant.companyId).maybeSingle()
@@ -176,8 +213,8 @@ export async function updateProposalStatus(proposalId: string, status: 'sent' | 
 
 export async function createProposalShareLink(proposalId: string): Promise<ProposalActionResult> {
   const supabase = await admin()
-  let tenant: Awaited<ReturnType<typeof resolveTenantContext>>
-  try { tenant = await resolveTenantContext(supabase) } catch { return fail('Não foi possível confirmar a empresa ativa.') }
+  let tenant: Awaited<ReturnType<typeof resolveAdministrativeCommercialActor>>['tenant']
+  try { const context = await resolveAdministrativeCommercialActor(supabase); assertAdministrativeOperation(context.actor); tenant = context.tenant } catch { return fail('Não foi possível confirmar a empresa ativa.') }
   if (!uuid.test(proposalId)) return fail('Proposta inválida.')
   const readiness = await supabase.rpc('get_public_proposal', { p_token: 'invalid-token-check' })
   if (readiness.error) return fail('O compartilhamento seguro depende da migration 202611020001_proposal_public_access.sql. Aplique-a manualmente antes de criar links.')
@@ -193,8 +230,8 @@ export async function createProposalShareLink(proposalId: string): Promise<Propo
 
 export async function reviewProposalAcceptance(acceptanceId: string, decision: 'confirmed' | 'rejected'): Promise<ProposalActionResult> {
   const supabase = await admin()
-  let tenant: Awaited<ReturnType<typeof resolveTenantContext>>
-  try { tenant = await resolveTenantContext(supabase) } catch { return fail('Não foi possível confirmar a empresa ativa.') }
+  let tenant: Awaited<ReturnType<typeof resolveAdministrativeCommercialActor>>['tenant']
+  try { const context = await resolveAdministrativeCommercialActor(supabase); assertAdministrativeOperation(context.actor); tenant = context.tenant } catch { return fail('Não foi possível confirmar a empresa ativa.') }
   if (!uuid.test(acceptanceId)) return fail('Aceite inválido.')
   if (!['confirmed', 'rejected'].includes(decision)) return fail('Decisão de revisão inválida.')
   const { data: acceptance, error } = await supabase.from('proposal_acceptances').select('id,proposal_id,version_id,status').eq('id', acceptanceId).eq('company_id', tenant.companyId).maybeSingle()

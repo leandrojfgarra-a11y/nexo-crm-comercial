@@ -3,9 +3,10 @@ import { notFound } from 'next/navigation'
 import { addLeadInteraction } from '../actions'
 import { LeadNegotiationButton } from '@/components/lead-negotiation-button'
 import { Panel } from '@/components/ui'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { repairMojibake } from '@/lib/text-encoding'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { applyCommercialReadScope, assertCommercialOwnership } from '@/lib/tenant/commercial-authorization'
 
 type PageProps = { params: Promise<{ id: string }>; searchParams: Promise<{ notice?: string }> }
 const input = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15'
@@ -16,18 +17,24 @@ const kindLabels: Record<string, string> = { call: 'Ligação', message: 'Mensag
 export default async function LeadDetailPage({ params, searchParams }: PageProps) {
   const [{ id }, query] = await Promise.all([params, searchParams])
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound()
-  const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
-  const { data: lead, error } = await supabase.from('leads')
+  const supabase = await createClient()
+  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
+  const companyId = tenant.companyId
+  const { data: lead, error } = await applyCommercialReadScope(supabase.from('leads')
     .select('id,person_id,source,status,seller_id,interest_product_id,notes,created_at,converted_at')
-    .eq('id', id).eq('company_id', companyId).maybeSingle()
+    , actor).eq('id', id).maybeSingle()
   if (error || !lead?.person_id) notFound()
+  try { assertCommercialOwnership(actor, { companyId, sellerId: lead.seller_id }) } catch { notFound() }
 
   const [personResult, activitiesResult, sellerResult, productResult] = await Promise.all([
     supabase.from('people').select('id,kind,name,trade_name,tax_id,email,phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state,business_activity,primary_cnae,opened_at').eq('id', lead.person_id).eq('company_id', companyId).maybeSingle(),
-    supabase.from('activities').select('id,kind,title,details,created_at,created_by').eq('company_id', companyId).eq('person_id', lead.person_id).order('created_at', { ascending: false }).limit(200),
+    applyCommercialReadScope(supabase.from('activities').select('id,kind,title,details,created_at,created_by'), actor).eq('person_id', lead.person_id).order('created_at', { ascending: false }).limit(200),
     lead.seller_id ? supabase.from('sellers').select('name').eq('id', lead.seller_id).eq('company_id', companyId).maybeSingle() : Promise.resolve({ data: null, error: null }),
-    lead.interest_product_id ? supabase.from('products').select('name').eq('id', lead.interest_product_id).eq('company_id', companyId).maybeSingle() : Promise.resolve({ data: null, error: null }),
+    lead.interest_product_id
+      ? actor.isAdministrator
+        ? supabase.from('products').select('name').eq('id', lead.interest_product_id).eq('company_id', companyId).maybeSingle()
+        : (supabase as any).from('seller_active_products').select('name').eq('id', lead.interest_product_id).eq('company_id', companyId).maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
   ])
   const person = personResult.data
   if (personResult.error || !person) notFound()

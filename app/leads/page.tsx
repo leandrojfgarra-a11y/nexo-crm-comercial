@@ -1,12 +1,13 @@
 import Link from 'next/link'
 import { addLeadInteraction, convertLead, saveLead } from './actions'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { safeSearchTerm } from '@/lib/crm-validation'
 import { PageHeader, Panel, table, th, td } from '@/components/ui'
 import { LeadNegotiationButton } from '@/components/lead-negotiation-button'
 import { repairMojibake } from '@/lib/text-encoding'
 import { messageForLeadStatus } from '@/lib/whatsapp-messages'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { applyCommercialReadScope, assertCommercialOwnership } from '@/lib/tenant/commercial-authorization'
 
 type SearchParams = Promise<{ q?: string; status?: string; edit?: string; notice?: string; product?: string; activity?: string; competence?: string; opened_from?: string; opened_to?: string; page?: string; page_size?: string; reset_filters?: string }>
 type Lead = { id: string; person_id: string | null; source: string | null; status: string; seller_id: string | null; converted_at: string | null; interest_product_id: string | null; notes: string | null; created_at: string }
@@ -31,9 +32,10 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
   const requestedPageSize = Number(params.page_size)
   const pageSize = !resetFilters && [5, 10, 20].includes(requestedPageSize) ? requestedPageSize : 10
   const requestedPage = Number.parseInt(params.page ?? '1', 10)
-  const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
-  let leadQuery = supabase.from('leads').select('id,person_id,source,status,seller_id,converted_at,interest_product_id,notes,created_at').eq('company_id', companyId).order('created_at', { ascending: false }).limit(1000)
+  const supabase = await createClient()
+  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
+  const companyId = tenant.companyId
+  let leadQuery = applyCommercialReadScope(supabase.from('leads').select('id,person_id,source,status,seller_id,converted_at,interest_product_id,notes,created_at'), actor).order('created_at', { ascending: false }).limit(1000)
   if (status !== 'all') leadQuery = leadQuery.eq('status', status)
   if (!resetFilters && params.product && /^[0-9a-f-]{36}$/i.test(params.product)) leadQuery = leadQuery.eq('interest_product_id', params.product)
   if (competence) {
@@ -49,10 +51,14 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
     : { data: [], error: null }
   const people = peopleResult.data ?? []
   const peopleById = new Map(people.map(person => [person.id, person as Person]))
-  const { data: sellers } = await supabase.from('sellers').select('id,name,active').eq('company_id', companyId).order('name')
-  const { data: products } = await supabase.from('products').select('id,name,kind,active').eq('company_id', companyId).order('name')
-  const productNames = new Map((products ?? []).map(product => [product.id, product.name]))
-  const activeProducts = (products ?? []).filter(product => product.active)
+  const { data: sellers } = actor.isAdministrator ? await supabase.from('sellers').select('id,name,active').eq('company_id', companyId).order('name') : await supabase.from('sellers').select('id,name,active').eq('company_id', companyId).eq('id', actor.sellerId!)
+  const productQuery = actor.isAdministrator
+    ? supabase.from('products').select('id,name,kind,active').eq('company_id', companyId).order('name')
+    : (supabase as any).from('seller_active_products').select('id,name,kind,active').eq('company_id', companyId).order('name')
+  const { data: productRows } = await productQuery
+  const products = (productRows ?? []) as { id: string; name: string; kind: string; active: boolean }[]
+  const productNames = new Map<string, string>(products.map(product => [product.id, product.name]))
+  const activeProducts = products.filter(product => product.active)
   const activityOptions = [...new Set(people.flatMap(person => [person.business_activity, person.primary_cnae].filter((value): value is string => Boolean(value?.trim()))))].sort((a,b) => a.localeCompare(b, 'pt-BR'))
   const filteredLeads = leads.filter(lead => {
     const person = lead.person_id ? peopleById.get(lead.person_id) : undefined
@@ -86,12 +92,13 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
   let editing: { lead: Lead; person: Person } | null = null
   let editActivities: { id: string; kind: string; title: string; details: string | null; created_at: string }[] = []
   if (params.edit && /^[0-9a-f-]{36}$/i.test(params.edit)) {
-    const { data: lead } = await supabase.from('leads').select('id,person_id,source,status,seller_id,converted_at,interest_product_id,notes').eq('id', params.edit).eq('company_id', companyId).maybeSingle()
+    const { data: lead } = await applyCommercialReadScope(supabase.from('leads').select('id,person_id,source,status,seller_id,converted_at,interest_product_id,notes'), actor).eq('id', params.edit).maybeSingle()
     if (lead?.person_id) {
+      assertCommercialOwnership(actor, { companyId, sellerId: lead.seller_id })
       const { data: person } = await supabase.from('people').select('id,kind,name,trade_name,tax_id,email,phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state,notes,business_activity,primary_cnae,opened_at').eq('id', lead.person_id).eq('company_id', companyId).maybeSingle()
       if (person) {
         editing = { lead: lead as Lead, person: person as Person }
-        const { data: activities } = await supabase.from('activities').select('id,kind,title,details,created_at').eq('company_id', companyId).eq('person_id', person.id).order('created_at', { ascending: false }).limit(100)
+        const { data: activities } = await applyCommercialReadScope(supabase.from('activities').select('id,kind,title,details,created_at'), actor, 'created_by', actor.userId).eq('person_id', person.id).order('created_at', { ascending: false }).limit(100)
         editActivities = activities ?? []
       }
     }
@@ -113,9 +120,9 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
         action={isEdit ? 'Editar lead' : 'Novo lead'}
         href="#cadastro"
       />
-      <div className="flex flex-wrap items-center gap-2 mt-2">
+      {actor.isAdministrator && <div className="flex flex-wrap items-center gap-2 mt-2">
         <Link href="/leads/importar" className="btn-base btn-primary btn-md">Importar planilha</Link>
-      </div>
+      </div>}
 
       {noticeText && <p role={successNotices.includes(params.notice ?? '') ? 'status' : 'alert'} className={`msg-base mt-4 ${successNotices.includes(params.notice ?? '') ? 'msg-success' : 'msg-danger'}`}>{noticeText}</p>}
 
@@ -155,7 +162,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
           </label>
           <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-2 xl:col-span-2">
             <button type="submit" className="btn-base btn-primary btn-md">Filtrar</button>
-            <a href="/leads?reset_filters=1" className="btn-base btn-secondary btn-md">Limpar</a>
+            <Link href="/leads?reset_filters=1" className="btn-base btn-secondary btn-md">Limpar</Link>
           </div>
         </form>
 
@@ -198,7 +205,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
                           <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${lead.status === 'converted' ? 'bg-emerald-50 text-emerald-800' : lead.status === 'lost' ? 'bg-rose-50 text-rose-800' : lead.status === 'contacted' ? 'bg-blue-50 text-blue-800' : 'bg-slate-100 text-slate-700'}`}>{statusLabels[lead.status] ?? lead.status}</span>
                         </td>
                         <td className={`${td} crm-action-group flex flex-wrap gap-1`}>
-                          <Link className="btn-base btn-secondary btn-sm" href={`/leads?edit=${lead.id}#cadastro`}>Editar</Link>
+                          {(actor.isAdministrator || lead.status !== 'converted') && <Link className="btn-base btn-secondary btn-sm" href={`/leads?edit=${lead.id}#cadastro`}>Editar</Link>}
                           {phoneForWhatsApp(person.whatsapp || person.mobile_phone || person.phone || '') ? (
                             <a href={`https://web.whatsapp.com/send?phone=${phoneForWhatsApp(person.whatsapp || person.mobile_phone || person.phone || '')}&text=${encodeURIComponent(messageForLeadStatus(lead.status, { contactName: person.name, companyName: person.trade_name || person.name, activity: person.business_activity || person.primary_cnae, productName: lead.interest_product_id ? productNames.get(lead.interest_product_id) : null }))}`} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" className="btn-base btn-success btn-sm">WhatsApp</a>
                           ) : (
@@ -284,10 +291,10 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
               Origem do lead
               <input name="source" defaultValue={editing?.lead.source ?? ''} placeholder="Indicação, site, evento…" className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15" />
             </label>
-            <label className="flex flex-col gap-1.5 text-sm font-medium text-ink">
+            {actor.isAdministrator ? (<label className="flex flex-col gap-1.5 text-sm font-medium text-ink">
               Vendedor responsável
               <select name="seller_id" defaultValue={editing?.lead.seller_id ?? ''} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15"><option value="">Sem responsável</option>{sellerOptions.map(seller => <option key={seller.id} value={seller.id}>{seller.name}{!seller.active ? ' (inativo — vínculo atual)' : ''}</option>)}</select>
-            </label>
+            </label>) : <input type="hidden" name="seller_id" value={actor.sellerId!}/> }
             <label className="flex flex-col gap-1.5 text-sm font-medium text-ink">
               Situação
               <select name="status" defaultValue={editing?.lead.status ?? 'new'} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15">{Object.entries(statusLabels).filter(([value]) => value !== 'converted' || editing?.lead.status === 'converted').map(([value,title]) => <option key={value} value={value}>{title}</option>)}</select>

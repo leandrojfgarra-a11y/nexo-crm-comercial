@@ -4,7 +4,8 @@ import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { hasHistoricalCustomerImportSchema } from '@/lib/customer-schema'
 import { validCpf, validCnpj } from '@/lib/crm-validation'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveAdministrativeCommercialActor } from '@/lib/tenant/commercial-authorization.server'
+import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
 
 type ImportItem = Record<string, unknown> & {
   kind?: string; name?: string; tax_id?: string; status?: string; email?: string;
@@ -13,7 +14,9 @@ type ImportItem = Record<string, unknown> & {
 
 export async function findHistoricalCustomerDuplicates(taxIds: string[]) {
   const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const { tenant, actor } = await resolveAdministrativeCommercialActor(supabase)
+  assertAdministrativeOperation(actor)
+  const { companyId } = tenant
   const ids = [...new Set(taxIds.map(value => String(value).trim()).filter(Boolean))].slice(0, 100)
   if (!ids.length) return { ok: true as const, taxIds: [] as string[] }
   const { data, error } = await supabase.from('people').select('tax_id').eq('company_id', companyId).in('tax_id', ids)
@@ -23,7 +26,9 @@ export async function findHistoricalCustomerDuplicates(taxIds: string[]) {
 
 export async function importHistoricalCustomers(payload: string) {
   const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const { tenant, actor } = await resolveAdministrativeCommercialActor(supabase)
+  assertAdministrativeOperation(actor)
+  const { companyId } = tenant
   if (!(await hasHistoricalCustomerImportSchema(supabase))) {
     return { ok: false as const, error: 'A estrutura de importação histórica ainda não está disponível. Revise e aplique manualmente a migration complementar antes de importar.' }
   }

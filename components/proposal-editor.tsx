@@ -44,11 +44,8 @@ export function ProposalEditor({ customers, opportunities, products, proposalId,
   const [cloudBackupEnabled, setCloudBackupEnabled] = useState(Boolean(initial?.items.some(item => item.optional)))
 
   useEffect(() => {
-    if (!logoFile) { setLogoPreview(''); return }
-    const preview = URL.createObjectURL(logoFile)
-    setLogoPreview(preview)
-    return () => URL.revokeObjectURL(preview)
-  }, [logoFile])
+    return () => { if (logoPreview) URL.revokeObjectURL(logoPreview) }
+  }, [logoPreview])
 
   const visibleOpportunities = opportunities.filter(item => item.personId === (customers.find(customer => customer.id === (selectedCustomer || customerId))?.personId ?? ''))
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -140,7 +137,7 @@ export function ProposalEditor({ customers, opportunities, products, proposalId,
           </label>
           <label className={`${label} sm:col-span-2 xl:col-span-3`}>
             Logo da empresa (PNG, JPG ou WebP; até 1,5 MB)
-            <input type="file" accept="image/png,image/jpeg,image/webp" disabled={!templateReady || pending} onChange={event => { const file = event.currentTarget.files?.[0] ?? null; if (file && (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 1_572_864)) { setMessage('Escolha uma imagem PNG, JPG ou WebP de até 1,5 MB.'); setOk(false); event.currentTarget.value = ''; return } setMessage(''); setOk(null); setLogoFile(file) }} className={`${input} file:mr-3 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-blue`} aria-label="Logo da empresa" />
+            <input type="file" accept="image/png,image/jpeg,image/webp" disabled={!templateReady || pending} onChange={event => { const file = event.currentTarget.files?.[0] ?? null; if (file && (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 1_572_864)) { setMessage('Escolha uma imagem PNG, JPG ou WebP de até 1,5 MB.'); setOk(false); event.currentTarget.value = ''; return } setMessage(''); setOk(null); setLogoFile(file); setLogoPreview(file ? URL.createObjectURL(file) : '') }} className={`${input} file:mr-3 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-blue`} aria-label="Logo da empresa" />
             {(logoPreview || logoUrl) && <img src={logoPreview || logoUrl} alt="Prévia do logotipo da proposta" className="mt-2 max-h-20 max-w-64 object-contain object-left" />}
           </label>
           <label className={`${label} sm:col-span-2 xl:col-span-3`}>

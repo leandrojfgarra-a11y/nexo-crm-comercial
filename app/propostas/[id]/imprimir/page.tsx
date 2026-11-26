@@ -1,16 +1,17 @@
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { PrintButton } from '@/components/print-button'
 import { hasProposalBrandingSchema, hasProposalPricingSchema } from '@/lib/proposal-schema'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
 
 const money = (value: number) => value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 
 export default async function ProposalPrintPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const supabase = await createClient()
+  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
+  const { companyId } = tenant
   const db = supabase as any
   const [pricingReady, brandingReady] = await Promise.all([hasProposalPricingSchema(supabase), hasProposalBrandingSchema(supabase)])
   const { data: proposal } = await supabase.from('proposals').select('id,customer_id,proposal_number,status,valid_until,current_version').eq('id', id).eq('company_id', companyId).maybeSingle()

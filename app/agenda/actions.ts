@@ -47,6 +47,7 @@ export type AgendaEventInput = {
 
 export async function saveAgendaEvent(formData: FormData): Promise<AgendaEventResult> {
   const { supabase, actor } = await resolveAgendaContext()
+  if (!isAgendaAdministrator(actor)) fail('A Agenda está disponível somente para leitura do vendedor.')
   const { companyId, userId } = actor
 
   const schemaReady = await hasAgendaSchema(supabase)
@@ -236,6 +237,7 @@ export async function saveAgendaEvent(formData: FormData): Promise<AgendaEventRe
 
 export async function deleteAgendaEvent(formData: FormData): Promise<AgendaEventResult> {
   const { supabase, actor } = await resolveAgendaContext()
+  if (!isAgendaAdministrator(actor)) fail('A Agenda está disponível somente para leitura do vendedor.')
   const { companyId } = actor
 
   const schemaReady = await hasAgendaSchema(supabase)
@@ -277,6 +279,7 @@ export async function deleteAgendaEvent(formData: FormData): Promise<AgendaEvent
 
 export async function setAgendaEventStatus(formData: FormData): Promise<AgendaEventResult> {
   const { supabase, actor } = await resolveAgendaContext()
+  if (!isAgendaAdministrator(actor)) fail('A Agenda está disponível somente para leitura do vendedor.')
   const { companyId } = actor
 
   const schemaReady = await hasAgendaSchema(supabase)

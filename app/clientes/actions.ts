@@ -3,8 +3,10 @@
 import { redirect } from 'next/navigation'
 import { parsePerson } from '@/lib/crm-validation'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { hasBusinessActivitySchema, hasCompleteCustomerSchema, hasCustomerProductMonthlyFeeSchema, hasCustomerProductSchema } from '@/lib/customer-schema'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { resolveAdministrativeCommercialActor, resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
 
 const customerPath = '/clientes'
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -44,7 +46,9 @@ async function saveCustomerProductLinks(supabase: Awaited<ReturnType<typeof crea
 
 export async function saveCustomer(formData: FormData) {
   const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const { tenant, actor } = await resolveAdministrativeCommercialActor(supabase)
+  assertAdministrativeOperation(actor)
+  const { companyId } = tenant
   const parsed = parsePerson(formData)
   if (parsed.error || !parsed.value) notice(parsed.error ?? 'Revise os dados informados.')
 
@@ -131,7 +135,9 @@ export async function saveCustomer(formData: FormData) {
 
 export async function saveCustomerAccountant(formData: FormData) {
   const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const { tenant, actor } = await resolveAdministrativeCommercialActor(supabase)
+  assertAdministrativeOperation(actor)
+  const { companyId } = tenant
   const customerId = String(formData.get('customer_id') ?? '').trim()
   const accountantId = String(formData.get('accountant_id') ?? '').trim() || null
   if (!uuidPattern.test(customerId) || (accountantId && !uuidPattern.test(accountantId))) notice('Vínculo inválido.')
@@ -148,8 +154,33 @@ export async function saveCustomerAccountant(formData: FormData) {
 }
 
 export async function addCustomerActivity(formData: FormData) {
+  const session = await createClient()
+  try {
+    const { tenant, actor } = await resolveCommercialModuleActor(session)
+    if (!actor.isAdministrator) {
+      const customerId = String(formData.get('customer_id') ?? '').trim()
+      const kind = String(formData.get('kind') ?? '')
+      const title = String(formData.get('title') ?? '').trim()
+      const details = String(formData.get('details') ?? '').trim() || null
+      if (!uuidPattern.test(customerId)) notice('Cliente invÃ¡lido.')
+      if (!['call', 'message', 'meeting', 'task', 'note'].includes(kind)) notice('Selecione um tipo de atividade vÃ¡lido.')
+      if (title.length < 2 || title.length > 180 || (details?.length ?? 0) > 5000) notice('Revise o tÃ­tulo e os detalhes da atividade.')
+      const { data: customer, error: lookupError } = await session.from('customers').select('id,person_id,seller_id,status')
+        .eq('id', customerId).eq('company_id', tenant.companyId).eq('seller_id', actor.sellerId!).eq('status', 'active').maybeSingle()
+      if (lookupError || !customer) notice('Cliente nÃ£o encontrado ou nÃ£o atribuÃ­do Ã  sua carteira. Registre retornos compartilhados pela oportunidade prÃ³pria.')
+      const { data: userResult } = await session.auth.getUser()
+      const { error } = await session.from('activities').insert({ company_id: tenant.companyId, person_id: customer.person_id, kind, title, details, created_by: userResult.user?.id })
+      if (error) notice('NÃ£o foi possÃ­vel registrar a atividade nesta carteira.')
+      redirect(`/clientes/${customerId}?notice=activity-created#historico`)
+    }
+  } catch (error) {
+    if (error && typeof error === 'object' && 'digest' in error) throw error
+    notice('Acesso comercial indisponÃ­vel para registrar esta atividade.')
+  }
   const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const { tenant, actor } = await resolveAdministrativeCommercialActor(supabase)
+  assertAdministrativeOperation(actor)
+  const { companyId } = tenant
   const customerId = String(formData.get('customer_id') ?? '').trim()
   const kind = String(formData.get('kind') ?? '')
   const title = String(formData.get('title') ?? '').trim()

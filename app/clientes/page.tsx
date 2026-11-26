@@ -1,8 +1,8 @@
 import Link from 'next/link'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { safeSearchTerm } from '@/lib/crm-validation'
-import { PageHeader, Panel, table, th, td } from '@/components/ui'
-import { resolveTenantContext } from '@/lib/tenant/context'
+import { Card, Panel, table, th, td } from '@/components/ui'
+import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
 import { applyCustomerListFilters, customerPageHref, getCustomerPagination, getCustomerProductScope, parseCustomerPage } from '@/lib/customer-pagination'
 import { resolveCustomerProductOptions, type CustomerProductCatalogItem } from '@/lib/customer-products'
 import { CustomerExportToolbar, CustomerSelectionProvider, SelectAllCustomersOnPage, SelectCustomerRow } from '@/components/customer-selection'
@@ -30,13 +30,27 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   const customerParam = firstSearchParam(params.customer)
   const term = safeSearchTerm(queryText)
   const status = ['active', 'inactive'].includes(statusParam) ? statusParam : 'all'
-  const supabase = await createAdminClient()
-  const { companyId } = await resolveTenantContext(supabase)
+  const supabase = await createClient()
+  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
+  const { companyId } = tenant
+  const metricEnd = new Date()
+  const metricStart = new Date(metricEnd.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString()
+  const metricEndIso = metricEnd.toISOString()
+  // The customer RLS predicate also grants a current open opportunity owner;
+  // filtering only customers.seller_id here would incorrectly drop that path.
+  const customerMetricQuery = () => supabase.from('customers').select('id', { count: 'exact', head: true }).eq('company_id', companyId)
+  const customerMetricsPromise = Promise.all([
+    customerMetricQuery(),
+    customerMetricQuery().eq('status', 'active'),
+    customerMetricQuery().eq('status', 'inactive'),
+    customerMetricQuery().gte('created_at', metricStart).lte('created_at', metricEndIso),
+  ])
   const products: CustomerProductCatalogItem[] = []
   let productError: { message: string } | null = null
   for (let from = 0; ; from += 1000) {
-    const result = await supabase.from('products')
-      .select('id,name,internal_code,active').eq('company_id', companyId).order('id').range(from, from + 999)
+    const result = actor.isAdministrator
+      ? await supabase.from('products').select('id,name,internal_code,active').eq('company_id', companyId).order('id').range(from, from + 999)
+      : await (supabase as any).from('seller_active_products').select('id,name,internal_code,active').order('id').range(from, from + 999)
     if (result.error) {
       productError = result.error
       break
@@ -66,6 +80,8 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   const { count, error: countError } = countResult
 
   const totalCount = countError ? 0 : count ?? 0
+  const [allCustomersMetric, activeCustomersMetric, inactiveCustomersMetric, newCustomersMetric] = await customerMetricsPromise
+  const metricValue = (result: { count: number | null; error: unknown }) => result.error ? '—' : (result.count ?? 0).toLocaleString('pt-BR')
   const pagination = getCustomerPagination(parseCustomerPage(params.page), totalCount)
   let customerQuery = supabase.from('customers')
     .select(`id,person_id,status,since,people!inner(id,kind,name,trade_name,tax_id,email,phone,mobile_phone,whatsapp)${productRelation}`)
@@ -94,33 +110,50 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   return (
     <CustomerSelectionProvider companyId={companyId} filters={exportFilters}>
     <div className={styles.customerList}>
-      <PageHeader eyebrow="Relacionamento" title="Clientes" subtitle="Pesquise e acompanhe os cadastros comerciais de pessoas físicas e jurídicas." action="Novo cliente" href="/clientes/novo" />
-      <div className="-mt-3 mb-5 flex justify-end"><Link href="/clientes/importar" className="btn-base btn-secondary btn-sm">Importar clientes históricos</Link></div>
+      <header className="page-header flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="page-header-eyebrow">Relacionamento</p>
+          <h1 className="page-title">Clientes</h1>
+          <p className="page-subtitle">Pesquise e acompanhe os cadastros comerciais de pessoas físicas e jurídicas.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link href="/clientes/importar" className="btn-base btn-secondary btn-sm">Importar clientes históricos</Link>
+          <Link href="/clientes/novo" className="btn-base btn-primary btn-sm">Novo cliente</Link>
+        </div>
+      </header>
+      <section aria-label="Indicadores de clientes da empresa ativa" className="mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+        <Card compact label="Total de clientes" value={metricValue(allCustomersMetric)} detail="Na empresa ativa" />
+        <Card compact label="Clientes ativos" value={metricValue(activeCustomersMetric)} detail="Status ativo" accent="bg-emerald-500" />
+        <Card compact label="Clientes inativos" value={metricValue(inactiveCustomersMetric)} detail="Status inativo" accent="bg-slate-400" />
+        <Card compact label="Novos nos últimos 7 dias" value={metricValue(newCustomersMetric)} detail="Data de cadastro" accent="bg-cyan" />
+      </section>
       {notice && <p role={noticeIsSuccess ? 'status' : 'alert'} className={`msg-base mt-4 ${noticeIsSuccess ? 'msg-success' : 'msg-danger'}`}>{notice}{customerParam && <Link className="ml-2 font-semibold underline" href={`/clientes/${customerParam}`}>Abrir ficha 360°</Link>}</p>}
       <Panel title="Clientes cadastrados" aside={countError ? 'Total indisponível' : `${totalCount} registros`}>
-        <CustomerExportToolbar filters={exportFilters} totalCount={totalCount} />
-        <form method="get" className="grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-2 lg:grid-cols-5">
-          <label className="flex flex-col gap-1 text-sm font-medium text-ink sm:col-span-2 lg:col-span-2">
+        <div className="customer-export-compact"><CustomerExportToolbar filters={exportFilters} totalCount={totalCount} /></div>
+        <form method="get" className="filter-toolbar m-3">
+          <div className="filter-grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5">
+          <label className="form-field text-xs font-semibold text-muted sm:col-span-2 lg:col-span-2">
             Nome, CPF/CNPJ, telefone ou WhatsApp
-            <input name="q" defaultValue={queryText} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15" />
+            <input name="q" defaultValue={queryText} className="w-full" />
           </label>
-          <label className="flex flex-col gap-1 text-sm font-medium text-ink sm:col-span-1 lg:col-span-1">
+          <label className="form-field text-xs font-semibold text-muted sm:col-span-1 lg:col-span-1">
             Situação
-            <select name="status" defaultValue={status} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15">
+            <select name="status" defaultValue={status} className="w-full">
               <option value="all">Todos</option>
               <option value="active">Ativos</option>
               <option value="inactive">Inativos</option>
             </select>
           </label>
-          <label className="flex flex-col gap-1 text-sm font-medium text-ink sm:col-span-1 lg:col-span-1">
+          <label className="form-field text-xs font-semibold text-muted sm:col-span-1 lg:col-span-1">
             Produto contratado
-            <select name="product" defaultValue={requestedProductCode} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15">
+            <select name="product" defaultValue={requestedProductCode} className="w-full">
               <option value="">Todos os produtos</option>
               {productOptions.map(option => <option key={option.code} value={option.code} disabled={!option.product}>{option.label}{option.product ? '' : ' (indisponível)'}</option>)}
               {invalidProduct && !selectedOption && <option value={requestedProductCode} disabled>Produto indisponível</option>}
             </select>
           </label>
-          <button className="self-end btn-base btn-primary btn-md">Pesquisar</button>
+          <button className="self-end btn-base btn-primary btn-sm">Pesquisar</button>
+          </div>
         </form>
         {customerError ? (
           <p role="alert" className="msg-base mt-4 msg-danger">Não foi possível carregar os clientes. Verifique a sessão administrativa e o schema.</p>
@@ -162,7 +195,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
           </div>
           <div className={styles.desktopCustomerTable}>
           <div className="overflow-x-auto">
-            <table className={`${table} w-full min-w-[900px]`}>
+            <table className={`${table} w-full min-w-[780px]`}>
               <thead>
                 <tr>
                   <th className={th}>
@@ -189,11 +222,12 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
                       </td>
                       <td className={td}>{person.kind === 'individual' ? 'Pessoa física' : 'Pessoa jurídica'}</td>
                       <td className={`${td} font-mono text-xs`}>{formatTaxId(person.tax_id) || '—'}</td>
-                      <td className={td}>{[person.phone, person.whatsapp, person.email].filter(Boolean).join(' · ') || '—'}</td>
+                      <td className={`${td} max-w-[260px]`}><span className="block truncate" title={[person.phone, person.whatsapp, person.email].filter(Boolean).join(' · ')}>{[person.phone, person.whatsapp, person.email].filter(Boolean).join(' · ') || '—'}</span></td>
                       <td className={td}>
                         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusColors[customer.status] ?? statusColors.active}`}>{customer.status === 'active' ? 'Ativo' : 'Inativo'}</span>
                       </td>
                       <td className={`${td} crm-action-group`}>
+                        <div className="flex flex-wrap items-center gap-1.5">
                         <Link href={`/clientes/${customer.id}`} className="btn-base btn-secondary btn-sm">Visualizar</Link>
                         <Link href={`/clientes/${customer.id}/editar`} className="btn-base btn-secondary btn-sm">Editar</Link>
                         {whatsappHref ? (
@@ -201,6 +235,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
                         ) : (
                           <span className="text-xs text-muted" title="Cadastre um telefone com DDD">Sem telefone válido</span>
                         )}
+                        </div>
                       </td>
                     </tr>
                   )
