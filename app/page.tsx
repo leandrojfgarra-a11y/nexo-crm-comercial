@@ -34,6 +34,13 @@ async function allPages<T>(request:(from:number,to:number)=>PromiseLike<PageResu
   for(let offset=0;offset<100000;offset+=1000){const result=await request(offset,offset+999);if(result.error)return {rows,error:result.error.message};const page=result.data??[];rows.push(...page);if(page.length<1000)return {rows,error:null}}
   return {rows,error:'A consulta excedeu o limite de paginação do painel.'}
 }
+async function parallelMap<T,R>(items:T[],concurrency:number,work:(item:T,index:number)=>PromiseLike<R>):Promise<R[]>{
+  const results=new Array<R>(items.length);let cursor=0
+  await Promise.all(Array.from({length:Math.min(concurrency,items.length)},async()=>{
+    while(cursor<items.length){const index=cursor++;results[index]=await work(items[index],index)}
+  }))
+  return results
+}
 function weekKey(date:string){const [y,m,d]=date.split('-').map(Number);const dt=new Date(Date.UTC(y,m-1,d));const weekday=dt.getUTCDay()||7;dt.setUTCDate(dt.getUTCDate()-weekday+1);return dt.toISOString().slice(0,10)}
 function weeklyPoints(sales:ActiveSale[],start:string,end:string):ManagerChartPoint[]{
   const counts=new Map<string,number>()
@@ -47,17 +54,18 @@ export default async function Dashboard({searchParams}:{searchParams:SearchParam
   const supabase=await createClient()
   const {tenant,actor}=await resolveCommercialModuleActor(supabase)
   const companyId=tenant.companyId
-  const [sellerBase,sellerRulesResult]=await Promise.all([
+  const productQuery=actor.isAdministrator
+    ? supabase.from('products').select('id,name').eq('company_id',companyId).limit(10000)
+    : (supabase as any).from('seller_active_products').select('id,name').eq('company_id',companyId).limit(10000)
+  const [sellerBase,sellerRulesResult,productResult]=await Promise.all([
     applyCommercialReadScope(supabase.from('sellers').select('id,name,active'),actor,'id').order('name').limit(5000),
     actor.isAdministrator
       ? applyCommercialReadScope(supabase.from('sellers').select('id,name,installation_commission_percent,monthly_commission_percent,monthly_commission_mode,monthly_commission_competencies'),actor,'id')
       : (supabase as any).from('seller_commercial_commission_rules').select('id,name,installation_commission_percent,monthly_commission_percent,monthly_commission_mode,monthly_commission_competencies').eq('company_id',companyId).eq('id',actor.sellerId!).limit(1),
+    productQuery,
   ])
   const sellerOptions=(sellerBase.data??[]) as {id:string;name:string;active:boolean}[]
   const sellerName=new Map(sellerOptions.map(s=>[s.id,s.name]))
-  const productResult=actor.isAdministrator
-    ? await supabase.from('products').select('id,name').eq('company_id',companyId).limit(10000)
-    : await (supabase as any).from('seller_active_products').select('id,name').eq('company_id',companyId).limit(10000)
   const productName=new Map(((productResult.data??[]) as DashboardProduct[]).map(product=>[product.id,product.name]))
   const mode=params.mode==='custom'?'custom':'month';const requestedMonth=monthPattern.test(params.month??'')?params.month!:thisMonth
   let startDate=mode==='custom'&&validDate(params.start??'')?params.start!:firstOfMonth(requestedMonth)
@@ -86,10 +94,8 @@ export default async function Dashboard({searchParams}:{searchParams:SearchParam
   const [opportunityResult,currentOpenResult,proposalResult,salesResult,goalResult]=await Promise.all([opportunityPage,currentOpenOpportunityPage,proposalPage,salesPage,goalsPage])
   const closedSales=salesResult.rows
   const closedOpportunityIds=[...new Set(closedSales.map(sale=>sale.opportunity_id))]
-  const currentWonPages=await Promise.all(Array.from({length:Math.ceil(closedOpportunityIds.length/500)},(_,index)=>{
-    const ids=closedOpportunityIds.slice(index*500,(index+1)*500)
-    return allPages<CurrentWonOpportunity>((from,to)=>applyCommercialReadScope(supabase.from('opportunities').select('id,seller_id,installation_value,monthly_value'),actor).in('id',ids).eq('status','won').range(from,to))
-  }))
+  const currentWonBatches=Array.from({length:Math.ceil(closedOpportunityIds.length/500)},(_,index)=>closedOpportunityIds.slice(index*500,(index+1)*500))
+  const currentWonPages=await parallelMap(currentWonBatches,4,ids=>allPages<CurrentWonOpportunity>((from,to)=>applyCommercialReadScope(supabase.from('opportunities').select('id,seller_id,installation_value,monthly_value'),actor).in('id',ids).eq('status','won').range(from,to)))
   const currentWonError=currentWonPages.find(result=>result.error)?.error??null
   const currentWonById=new Map(currentWonPages.flatMap(result=>result.rows).map(opportunity=>[opportunity.id,opportunity]))
   const allSales=closedSales.map(sale=>{
@@ -125,7 +131,9 @@ export default async function Dashboard({searchParams}:{searchParams:SearchParam
   if(sellerId){
     const proposalOppIds=[...new Set(proposals.map(p=>p.opportunity_id).filter((id):id is string=>Boolean(id)))]
     const attributed=new Set<string>()
-    for(let i=0;i<proposalOppIds.length;i+=500){const ids=proposalOppIds.slice(i,i+500);const {data,error}=await supabase.from('opportunities').select('id').eq('company_id',companyId).in('id',ids).eq('seller_id',sellerId);if(error)errors.push('Não foi possível atribuir propostas ao vendedor selecionado.');for(const row of data??[])attributed.add(row.id)}
+    const attributionBatches=Array.from({length:Math.ceil(proposalOppIds.length/500)},(_,index)=>proposalOppIds.slice(index*500,(index+1)*500))
+    const attributionResults=await parallelMap(attributionBatches,4,ids=>supabase.from('opportunities').select('id').eq('company_id',companyId).in('id',ids).eq('seller_id',sellerId))
+    for(const result of attributionResults){if(result.error)errors.push('N\u00e3o foi poss\u00edvel atribuir propostas ao vendedor selecionado.');for(const row of result.data??[])attributed.add(row.id)}
     proposals=proposals.filter(p=>p.opportunity_id&&attributed.has(p.opportunity_id))
   }
   metrics.proposals.analysis=proposals.filter(p=>p.status==='draft'||p.status==='sent').length
@@ -141,7 +149,9 @@ export default async function Dashboard({searchParams}:{searchParams:SearchParam
 
   let saleItems:SaleItem[]=[]
   let itemsAvailable=true
-  for(let i=0;i<salesInRange.length;i+=300){const ids=salesInRange.slice(i,i+300).map(s=>s.id);const r=await allPages<SaleItem>((from,to)=>supabase.from('closed_sale_items').select('closed_sale_id,cycle_number,product_id_snapshot,product_name_snapshot,category_snapshot').eq('company_id',companyId).in('closed_sale_id',ids).range(from,to));if(r.error){itemsAvailable=false;errors.push('Itens das vendas indisponíveis para produtos e metas por produto/categoria.')}saleItems.push(...r.rows)}
+  const saleItemBatches=Array.from({length:Math.ceil(salesInRange.length/300)},(_,index)=>salesInRange.slice(index*300,(index+1)*300).map(s=>s.id))
+  const saleItemResults=await parallelMap(saleItemBatches,4,ids=>allPages<SaleItem>((from,to)=>supabase.from('closed_sale_items').select('closed_sale_id,cycle_number,product_id_snapshot,product_name_snapshot,category_snapshot').eq('company_id',companyId).in('closed_sale_id',ids).range(from,to)))
+  for(const result of saleItemResults){if(result.error){itemsAvailable=false;errors.push('Itens das vendas indispon\u00edveis para produtos e metas por produto/categoria.')}saleItems.push(...result.rows)}
   const cycleBySale=new Map(salesInRange.map(s=>[s.id,s.cycle_number]));const currentItems=saleItems.filter(item=>cycleBySale.get(item.closed_sale_id)===item.cycle_number)
   const itemSaleMap=new Map<string,Set<string>>(),itemName=new Map<string,string>()
   for(const item of currentItems){if(!itemSaleMap.has(item.product_id_snapshot))itemSaleMap.set(item.product_id_snapshot,new Set());itemSaleMap.get(item.product_id_snapshot)!.add(item.closed_sale_id);itemName.set(item.product_id_snapshot,item.product_name_snapshot)}

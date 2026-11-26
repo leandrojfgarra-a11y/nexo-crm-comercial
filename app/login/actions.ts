@@ -2,7 +2,7 @@
 
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import { resolveCommercialAuthorization } from '@/lib/tenant/commercial-authorization.server'
+import { resolveCommercialAuthorizationForVerifiedUser } from '@/lib/tenant/commercial-authorization.server'
 import { CommercialAuthorizationError } from '@/lib/tenant/commercial-authorization'
 import { clearInviteProof } from '@/lib/auth/invite-proof.server'
 
@@ -25,7 +25,7 @@ export async function signIn(formData: FormData) {
   }
   let authorization
   try {
-    authorization = await resolveCommercialAuthorization(supabase)
+    authorization = await resolveCommercialAuthorizationForVerifiedUser(supabase, user)
   } catch (error) {
     await supabase.auth.signOut({ scope: 'local' })
     const reason = error instanceof CommercialAuthorizationError && error.code === 'unauthenticated' ? 'session' : 'denied'

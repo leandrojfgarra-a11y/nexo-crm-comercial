@@ -1,5 +1,6 @@
 import 'server-only'
 
+import { cache } from 'react'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { resolveTenantContext, type TenantContext } from '@/lib/tenant/context'
@@ -27,12 +28,16 @@ export async function resolveAdministrativeCommercialActor(supabase: SupabaseCli
  * database-derived seller identity and persistent feature gate. This does not
  * replace the existing administrative tenant resolver.
  */
-export async function resolveCommercialAuthorization(supabase?: SupabaseClient) {
-  const sessionClient = supabase ?? await createClient()
+const resolveCommercialAuthorizationForClient = cache(async (sessionClient: SupabaseClient) => {
   const { data: { user }, error: authError } = await sessionClient.auth.getUser()
   if (authError || !user) throw new CommercialAuthorizationError('unauthenticated')
 
   return resolveCommercialAuthorizationForVerifiedUser(sessionClient, user)
+})
+
+export async function resolveCommercialAuthorization(supabase?: SupabaseClient) {
+  const sessionClient = supabase ?? await createClient()
+  return resolveCommercialAuthorizationForClient(sessionClient)
 }
 
 export { resolveCommercialAuthorizationForVerifiedUser } from '@/lib/tenant/commercial-authorization.resolve'

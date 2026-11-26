@@ -1,5 +1,6 @@
 import 'server-only'
 
+import { cache } from 'react'
 import { createClient } from '@/lib/supabase/server'
 
 export type CrmCompanyRole = 'owner' | 'admin'
@@ -42,7 +43,7 @@ export class TenantContextError extends Error {
  * Resolve o contexto da empresa usando exclusivamente o usuário autenticado
  * e as tabelas protegidas por RLS. Não aceita empresa enviada pelo cliente.
  */
-export async function resolveTenantContext(supabase: ServerSupabaseClient): Promise<TenantContext> {
+async function resolveTenantContextUncached(supabase: ServerSupabaseClient): Promise<TenantContext> {
   const { data: { user }, error: authError } = await supabase.auth.getUser()
 
   if (authError || !user) throw new TenantContextError('unauthenticated')
@@ -78,6 +79,9 @@ export async function resolveTenantContext(supabase: ServerSupabaseClient): Prom
     role: membership.role,
   }
 }
+
+/** Deduplicates tenant resolution only during the current React server render. */
+export const resolveTenantContext = cache(resolveTenantContextUncached)
 
 export async function requireTenantContext(): Promise<TenantContext> {
   return resolveTenantContext(await createClient())

@@ -26,7 +26,7 @@ test('owner and admin retain claim precedence; seller admission is gated and nev
   ])
   assert.match(core, /membership\.role === 'owner' \|\| membership\.role === 'admin'/)
   assert.match(core, /if \(!input\.crmAdminClaim\) throw/)
-  assert.match(login, /resolveCommercialAuthorization\(supabase\)/)
+  assert.match(login, /resolveCommercialAuthorizationForVerifiedUser\(supabase, user\)/)
   assert.match(login, /role === 'seller' && !authorization\.sellerGateEnabled/)
   assert.match(login, /signOut\(\{ scope: 'local' \}\)/)
   assert.match(page, /access_pending/)

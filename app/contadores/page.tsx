@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { AccountantForm, type AccountantFormValues } from '@/components/accountant-form'
+import { AccountantImportWorkspace } from '@/components/accountant-import-workspace'
 import { PageHeader } from '@/components/ui'
 import { hasAccountantRelationshipSchema, hasCompleteAccountantSchema } from '@/lib/customer-schema'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -74,6 +75,7 @@ export default async function AccountantsPage({ searchParams }: { searchParams: 
       {error && <p role="alert" className={`${styles.notice} ${styles.noticeDanger}`}>Cadastro de contabilidades indisponível. Confirme a migration inicial e as permissões administrativas.</p>}
       {!detailsReady && <p className={`${styles.notice} ${styles.noticeWarning}`}>Campos de contato e endereço completo aguardam a migration complementar local. Nenhum SQL foi executado.</p>}
       {!relationshipReady && <p className={`${styles.notice} ${styles.noticeWarning}`}>As abas Leads e Parceiros e as mensagens por relacionamento serão liberadas após aplicar manualmente a migration de classificação. Os cadastros existentes permanecem preservados.</p>}
+      <AccountantImportWorkspace detailsReady={detailsReady} relationshipReady={relationshipReady} />
 
       {!error && (
         <>
