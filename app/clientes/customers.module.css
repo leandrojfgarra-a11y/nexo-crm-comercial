@@ -157,6 +157,18 @@
 .customerList .customerSearchButton { flex: 1 1 auto; background: #2563eb; color: #fff; }
 .customerList .customerSearchButton:hover { background: #1d4ed8; }
 .customerList .customerSearchButton svg { width: 16px; height: 16px; flex: 0 0 auto; }
+.customerSearchProgress {
+  width: 11px;
+  height: 11px;
+  flex: 0 0 11px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  opacity: 0;
+}
+.customerSearchProgress[data-pending="true"] { opacity: .8; animation: customerSearchSpin .7s linear infinite; }
+.customerFilterStatus { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@keyframes customerSearchSpin { to { transform: rotate(360deg); } }
 .customerList .customerClearButton {
   flex: 0 0 auto;
   border-color: #cbd5e1;

@@ -1,12 +1,13 @@
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/server'
-import { safeSearchTerm } from '@/lib/crm-validation'
 import { Card, Panel, table, th, td } from '@/components/ui'
 import { resolveCustomerPageActor } from '@/lib/customer-page-authorization.server'
 import { applyCustomerListFilters, customerPageHref, getCustomerPagination, getCustomerProductScope, parseCustomerPage } from '@/lib/customer-pagination'
 import { resolveCustomerProductOptions, type CustomerProductCatalogItem } from '@/lib/customer-products'
 import { createCustomerPerformanceTrace } from '@/lib/customer-performance.server'
 import { CustomerExportToolbar, CustomerSelectionProvider, SelectAllCustomersOnPage, SelectCustomerRow } from '@/components/customer-selection'
+import { CustomerFilters } from '@/components/customer-filters'
+import { buildCustomerSearchFilter, normalizeCustomerSearchInput } from '@/lib/customer-search'
 import styles from './customers.module.css'
 
 type SearchParamValue = string | string[] | undefined
@@ -29,7 +30,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   const requestedProductCode = firstSearchParam(params.product)
   const noticeParam = firstSearchParam(params.notice)
   const customerParam = firstSearchParam(params.customer)
-  const term = safeSearchTerm(queryText)
+  const term = normalizeCustomerSearchInput(queryText)
   const status = ['active', 'inactive'].includes(statusParam) ? statusParam : 'all'
   const requestedPage = parseCustomerPage(params.page)
   const trace = createCustomerPerformanceTrace('list')
@@ -69,9 +70,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   }
   const productCatalogPromise = trace.measure('product_catalog', loadProductCatalog, result => result.products.length)
 
-  const searchFilter = term
-    ? `name.ilike.%${term}%,trade_name.ilike.%${term}%,tax_id.ilike.%${term}%,phone.ilike.%${term}%,mobile_phone.ilike.%${term}%,whatsapp.ilike.%${term}%`
-    : null
+  const searchFilter = buildCustomerSearchFilter(term)
   const createCustomerReads = (productScope: ReturnType<typeof getCustomerProductScope>, suppress: boolean) => {
     const listFilters = { companyId, status, searchFilter, productScope }
     const productRelation = productScope ? ',customer_products!inner(product_id,company_id)' : ''
@@ -141,7 +140,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   }
   const notice = noticeParam ? noticeText[noticeParam] ?? noticeParam : null
   const noticeIsSuccess = ['customer-created', 'customer-updated', 'customer-created-schema-pending', 'customer-updated-schema-pending', 'lead-converted'].includes(noticeParam)
-  const exportFilters = { searchTerm: term, status: status as 'all' | 'active' | 'inactive', productCode: productCode || null }
+  const exportFilters = { searchTerm: term, status: status as 'all' | 'active' | 'inactive', productCode: requestedProductCode || null }
   const visibleCustomerIds = customers.map(customer => customer.id)
   trace.record('server_render_preparation', performance.now() - totalStarted, customers.length)
   trace.finish(customers.length)
@@ -169,38 +168,13 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
       {notice && <p role={noticeIsSuccess ? 'status' : 'alert'} className={`msg-base mt-4 ${noticeIsSuccess ? 'msg-success' : 'msg-danger'}`}>{notice}{customerParam && <Link className="ml-2 font-semibold underline" href={`/clientes/${customerParam}`} prefetch={false}>Abrir ficha 360°</Link>}</p>}
       <Panel title="Clientes cadastrados" aside={countError ? 'Total indisponível' : `${totalCount} registros`}>
         <div className="customer-export-compact"><CustomerExportToolbar filters={exportFilters} totalCount={totalCount} /></div>
-        <form method="get" className={styles.customerFilters}>
-          <div className={styles.customerFilterGrid}>
-          <label className={`${styles.customerFilterField} ${styles.customerSearchField}`}>
-            Nome, CPF/CNPJ, telefone ou WhatsApp
-            <input type="search" name="q" defaultValue={queryText} placeholder="Pesquisar cliente..." className={styles.customerFilterControl} />
-          </label>
-          <label className={styles.customerFilterField}>
-            Situação
-            <select name="status" defaultValue={status} className={styles.customerFilterControl}>
-              <option value="all">Todos</option>
-              <option value="active">Ativos</option>
-              <option value="inactive">Inativos</option>
-            </select>
-          </label>
-          <label className={`${styles.customerFilterField} ${styles.customerProductField}`}>
-            Produto contratado
-            <select name="product" defaultValue={requestedProductCode} title={selectedProduct?.name ?? 'Todos os produtos'} className={styles.customerFilterControl}>
-              <option value="">Todos os produtos</option>
-              {productOptions.map(option => <option key={option.code} value={option.code} disabled={!option.product}>{option.label}{option.product ? '' : ' (indisponível)'}</option>)}
-              {invalidProduct && !selectedOption && <option value={requestedProductCode} disabled>Produto indisponível</option>}
-            </select>
-            {selectedProduct && <span className={styles.customerProductSelection} title={selectedProduct.name}>Selecionado: {selectedProduct.name}</span>}
-          </label>
-          <div className={styles.customerFilterActions}>
-            <button type="submit" className={`${styles.customerFilterButton} ${styles.customerSearchButton} btn-base btn-primary btn-sm`}>
-              <svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><circle cx="8.75" cy="8.75" r="5.75" stroke="currentColor" strokeWidth="1.7"/><path d="m13 13 4 4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg>
-              Pesquisar
-            </button>
-            <Link href="/clientes" prefetch={false} className={`${styles.customerFilterButton} ${styles.customerClearButton} btn-base btn-secondary btn-sm`}>Limpar filtros</Link>
-          </div>
-          </div>
-        </form>
+        <CustomerFilters
+          initialSearchTerm={term}
+          status={status as 'all' | 'active' | 'inactive'}
+          productCode={requestedProductCode}
+          selectedProductName={selectedProduct?.name ?? ''}
+          productOptions={productOptions.map(option => ({ code: option.code, label: option.label, available: Boolean(option.product) }))}
+        />
         {customerError ? (
           <p role="alert" className="msg-base mt-4 msg-danger">Não foi possível carregar os clientes. Verifique a sessão administrativa e o schema.</p>
         ) : !customers.length ? (

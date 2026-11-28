@@ -1,8 +1,8 @@
 import 'server-only'
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { safeSearchTerm } from '@/lib/crm-validation'
 import { applyCustomerListFilters, collectPagedRows, getCustomerProductScope, type CustomerListFilters } from '@/lib/customer-pagination'
+import { buildCustomerSearchFilter, normalizeCustomerSearchInput } from '@/lib/customer-search'
 import { CUSTOMER_PRODUCT_OPTIONS, matchCustomerProduct, type CustomerProductCatalogItem } from '@/lib/customer-products'
 import type { CustomerExportRecord } from '@/lib/customer-export-types'
 
@@ -20,6 +20,7 @@ type DbPerson = {
   trade_name: string | null
   tax_id: string | null
   phone: string | null
+  mobile_phone: string | null
   whatsapp: string | null
   email: string | null
 }
@@ -58,7 +59,7 @@ export function normalizeCustomerSearchFilters(input: { searchTerm?: unknown; st
     throw new CustomerExportDataError('Produto contratado inválido.', 400)
   }
   return {
-    searchTerm: safeSearchTerm(input.searchTerm ?? ''),
+    searchTerm: normalizeCustomerSearchInput(input.searchTerm ?? ''),
     status,
     productCode: requestedProduct || null,
   }
@@ -80,10 +81,7 @@ async function loadProductCatalog(supabase: SupabaseClient, companyId: string) {
 }
 
 function buildListFilters(companyId: string, searchFilters: CustomerSearchFilters, productId: string | null): CustomerListFilters {
-  const term = searchFilters.searchTerm
-  const searchFilter = term
-    ? `name.ilike.%${term}%,trade_name.ilike.%${term}%,tax_id.ilike.%${term}%,phone.ilike.%${term}%,mobile_phone.ilike.%${term}%,whatsapp.ilike.%${term}%`
-    : null
+  const searchFilter = buildCustomerSearchFilter(searchFilters.searchTerm)
   return {
     companyId,
     status: searchFilters.status,
@@ -96,7 +94,7 @@ function pageCustomerQuery(supabase: SupabaseClient, filters: CustomerListFilter
   const productJoin = filters.productScope ? ',customer_products!inner(product_id,company_id)' : ''
   const monthlyColumns = monthlyColumnsAvailable ? ',monthly_fee,billing_day' : ''
   let query = supabase.from('customers')
-    .select(`id,status${monthlyColumns},people!inner(name,trade_name,tax_id,phone,whatsapp,email)${productJoin}`)
+    .select(`id,status${monthlyColumns},people!inner(name,trade_name,tax_id,phone,mobile_phone,whatsapp,email)${productJoin}`)
     .order('created_at', { ascending: false })
     .order('id', { ascending: true })
   query = applyCustomerListFilters(query, filters)
