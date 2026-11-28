@@ -169,29 +169,36 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
       {notice && <p role={noticeIsSuccess ? 'status' : 'alert'} className={`msg-base mt-4 ${noticeIsSuccess ? 'msg-success' : 'msg-danger'}`}>{notice}{customerParam && <Link className="ml-2 font-semibold underline" href={`/clientes/${customerParam}`} prefetch={false}>Abrir ficha 360°</Link>}</p>}
       <Panel title="Clientes cadastrados" aside={countError ? 'Total indisponível' : `${totalCount} registros`}>
         <div className="customer-export-compact"><CustomerExportToolbar filters={exportFilters} totalCount={totalCount} /></div>
-        <form method="get" className="filter-toolbar m-3">
-          <div className="filter-grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5">
-          <label className="form-field text-xs font-semibold text-muted sm:col-span-2 lg:col-span-2">
+        <form method="get" className={styles.customerFilters}>
+          <div className={styles.customerFilterGrid}>
+          <label className={`${styles.customerFilterField} ${styles.customerSearchField}`}>
             Nome, CPF/CNPJ, telefone ou WhatsApp
-            <input name="q" defaultValue={queryText} className="w-full" />
+            <input type="search" name="q" defaultValue={queryText} placeholder="Pesquisar cliente..." className={styles.customerFilterControl} />
           </label>
-          <label className="form-field text-xs font-semibold text-muted sm:col-span-1 lg:col-span-1">
+          <label className={styles.customerFilterField}>
             Situação
-            <select name="status" defaultValue={status} className="w-full">
+            <select name="status" defaultValue={status} className={styles.customerFilterControl}>
               <option value="all">Todos</option>
               <option value="active">Ativos</option>
               <option value="inactive">Inativos</option>
             </select>
           </label>
-          <label className="form-field text-xs font-semibold text-muted sm:col-span-1 lg:col-span-1">
+          <label className={`${styles.customerFilterField} ${styles.customerProductField}`}>
             Produto contratado
-            <select name="product" defaultValue={requestedProductCode} className="w-full">
+            <select name="product" defaultValue={requestedProductCode} title={selectedProduct?.name ?? 'Todos os produtos'} className={styles.customerFilterControl}>
               <option value="">Todos os produtos</option>
               {productOptions.map(option => <option key={option.code} value={option.code} disabled={!option.product}>{option.label}{option.product ? '' : ' (indisponível)'}</option>)}
               {invalidProduct && !selectedOption && <option value={requestedProductCode} disabled>Produto indisponível</option>}
             </select>
+            {selectedProduct && <span className={styles.customerProductSelection} title={selectedProduct.name}>Selecionado: {selectedProduct.name}</span>}
           </label>
-          <button className="self-end btn-base btn-primary btn-sm">Pesquisar</button>
+          <div className={styles.customerFilterActions}>
+            <button type="submit" className={`${styles.customerFilterButton} ${styles.customerSearchButton} btn-base btn-primary btn-sm`}>
+              <svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><circle cx="8.75" cy="8.75" r="5.75" stroke="currentColor" strokeWidth="1.7"/><path d="m13 13 4 4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/></svg>
+              Pesquisar
+            </button>
+            <Link href="/clientes" prefetch={false} className={`${styles.customerFilterButton} ${styles.customerClearButton} btn-base btn-secondary btn-sm`}>Limpar filtros</Link>
+          </div>
           </div>
         </form>
         {customerError ? (
