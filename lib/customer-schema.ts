@@ -35,6 +35,25 @@ export async function hasHistoricalCustomerImportSchema(supabase: SupabaseClient
   return !customers.error && !people.error && !products.error
 }
 
+/**
+ * Checks the two schema capabilities needed by the 360 overview in one
+ * PostgREST request on the current schema. The fallback preserves the prior
+ * independent capability checks for partially migrated databases.
+ */
+export async function getCustomerOverviewSchema(supabase: SupabaseClient) {
+  const { error } = await supabase.from('customers').select(
+    'monthly_fee,billing_day,legacy_code,legacy_contract_status,people!inner(whatsapp,state_registration,primary_cnae,registration_status,opened_at),customer_products(customer_id,product_id)',
+  ).limit(0)
+
+  if (!error) return { historicalImportReady: true, customerProductSchemaReady: true }
+
+  const [historicalImportReady, customerProductSchemaReady] = await Promise.all([
+    hasHistoricalCustomerImportSchema(supabase),
+    hasCustomerProductSchema(supabase),
+  ])
+  return { historicalImportReady, customerProductSchemaReady }
+}
+
 export async function hasCustomerProductMonthlyFeeSchema(supabase: SupabaseClient) {
   const { error } = await supabase.from('customer_products').select('monthly_fee').limit(0)
   return !error

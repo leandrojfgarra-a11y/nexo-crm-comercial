@@ -23,6 +23,7 @@ export async function updateSession(request: NextRequest) {
   // Valida a sessão no Auth; não confia em dados de cookie sem verificação.
   const { data: { user }, error } = await supabase.auth.getUser()
   const pathname = request.nextUrl.pathname
+  const isCustomerPage = pathname === '/clientes' || /^\/clientes\/[0-9a-f-]{36}\/?$/i.test(pathname)
   const isLogin = pathname === '/login'
   const isCompanySignup = pathname === '/cadastro-empresa'
   const isFirstAccess = pathname === '/primeiro-acesso'
@@ -33,7 +34,7 @@ export async function updateSession(request: NextRequest) {
   if (pathname === '/auth/callback' || pathname === '/auth/callback/verify') return response
 
   let authorization: Awaited<ReturnType<typeof resolveCommercialAuthorizationForVerifiedUser>> | null = null
-  if (user && !error) {
+  if (user && !error && !isCustomerPage) {
     try {
       authorization = await resolveCommercialAuthorizationForVerifiedUser(supabase, user)
     } catch {
@@ -60,6 +61,10 @@ export async function updateSession(request: NextRequest) {
   }
 
   if (!user || error) return redirectWithCookies('/login?reason=session')
+
+  // These pages authenticate and resolve the active commercial actor before
+  // querying data. Avoid repeating membership/company lookups in Proxy.
+  if (isCustomerPage) return response
 
   if (isFirstAccess) {
     // The server page/action require the signed, short-lived invite proof;

@@ -2,9 +2,10 @@ import Link from 'next/link'
 import { createClient } from '@/lib/supabase/server'
 import { safeSearchTerm } from '@/lib/crm-validation'
 import { Card, Panel, table, th, td } from '@/components/ui'
-import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { resolveCustomerPageActor } from '@/lib/customer-page-authorization.server'
 import { applyCustomerListFilters, customerPageHref, getCustomerPagination, getCustomerProductScope, parseCustomerPage } from '@/lib/customer-pagination'
 import { resolveCustomerProductOptions, type CustomerProductCatalogItem } from '@/lib/customer-products'
+import { createCustomerPerformanceTrace } from '@/lib/customer-performance.server'
 import { CustomerExportToolbar, CustomerSelectionProvider, SelectAllCustomersOnPage, SelectCustomerRow } from '@/components/customer-selection'
 import styles from './customers.module.css'
 
@@ -30,8 +31,11 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   const customerParam = firstSearchParam(params.customer)
   const term = safeSearchTerm(queryText)
   const status = ['active', 'inactive'].includes(statusParam) ? statusParam : 'all'
+  const requestedPage = parseCustomerPage(params.page)
+  const trace = createCustomerPerformanceTrace('list')
+  const totalStarted = performance.now()
   const supabase = await createClient()
-  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
+  const { tenant, actor } = await trace.measure('commercial_authorization', () => resolveCustomerPageActor(supabase, trace.enabled ? trace.record : undefined))
   const { companyId } = tenant
   const metricEnd = new Date()
   const metricStart = new Date(metricEnd.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString()
@@ -40,26 +44,66 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   // The customer RLS predicate also grants a current open opportunity owner;
   // filtering only customers.seller_id here would incorrectly drop that path.
   const customerMetricQuery = () => supabase.from('customers').select('id', { count: 'exact', head: true }).eq('company_id', companyId)
-  const customerMetricsPromise = Promise.all([
+  const customerMetricsPromise = trace.measure('customer_metrics', () => Promise.all([
     reuseDefaultTotal ? Promise.resolve(null) : customerMetricQuery(),
     customerMetricQuery().eq('status', 'active'),
     customerMetricQuery().eq('status', 'inactive'),
     customerMetricQuery().gte('created_at', metricStart).lte('created_at', metricEndIso),
-  ])
-  const products: CustomerProductCatalogItem[] = []
-  let productError: { message: string } | null = null
-  for (let from = 0; ; from += 1000) {
-    const result = actor.isAdministrator
-      ? await supabase.from('products').select('id,name,internal_code,active').eq('company_id', companyId).order('id').range(from, from + 999)
-      : await (supabase as any).from('seller_active_products').select('id,name,internal_code,active').order('id').range(from, from + 999)
-    if (result.error) {
-      productError = result.error
-      break
+  ]))
+  const loadProductCatalog = async () => {
+    const products: CustomerProductCatalogItem[] = []
+    let productError: { message: string } | null = null
+    for (let from = 0; ; from += 1000) {
+      const result = actor.isAdministrator
+        ? await supabase.from('products').select('id,name,internal_code,active').eq('company_id', companyId).order('id').range(from, from + 999)
+        : await (supabase as any).from('seller_active_products').select('id,name,internal_code,active').order('id').range(from, from + 999)
+      if (result.error) {
+        productError = result.error
+        break
+      }
+      const rows = (result.data ?? []) as CustomerProductCatalogItem[]
+      products.push(...rows)
+      if (rows.length < 1000) break
     }
-    const rows = (result.data ?? []) as CustomerProductCatalogItem[]
-    products.push(...rows)
-    if (rows.length < 1000) break
+    return { products, productError }
   }
+  const productCatalogPromise = trace.measure('product_catalog', loadProductCatalog, result => result.products.length)
+
+  const searchFilter = term
+    ? `name.ilike.%${term}%,trade_name.ilike.%${term}%,tax_id.ilike.%${term}%,phone.ilike.%${term}%,mobile_phone.ilike.%${term}%,whatsapp.ilike.%${term}%`
+    : null
+  const createCustomerReads = (productScope: ReturnType<typeof getCustomerProductScope>, suppress: boolean) => {
+    const listFilters = { companyId, status, searchFilter, productScope }
+    const productRelation = productScope ? ',customer_products!inner(product_id,company_id)' : ''
+    const countRelations = `${searchFilter ? ',people!inner(id)' : ''}${productRelation}`
+    let countQuery = supabase.from('customers').select(`id${countRelations}`, { count: 'exact', head: true })
+    countQuery = applyCustomerListFilters(countQuery, listFilters)
+    const countPromise = suppress ? Promise.resolve({ count: 0, error: null }) : trace.measure('customer_count', () => countQuery)
+    const buildCustomerQuery = () => {
+      let customerQuery = supabase.from('customers')
+        .select(`id,person_id,status,since,people!inner(id,kind,name,trade_name,tax_id,email,phone,mobile_phone,whatsapp)${productRelation}`)
+        .order('created_at', { ascending: false })
+      customerQuery = applyCustomerListFilters(customerQuery, listFilters)
+      return customerQuery
+    }
+    // Page 1 is independent from count; keeping both reads parallel avoids a serial round trip.
+    const initialPagePromise = requestedPage === 1 && !suppress
+      ? trace.measure('customer_first_page', () => buildCustomerQuery().range(0, 24), result => result.data?.length)
+      : Promise.resolve(null)
+    return { countPromise, initialPagePromise, buildCustomerQuery }
+  }
+  // Product filtering requires resolving the selected product first. Without that filter,
+  // the catalog and customer reads are independent and can start together.
+  const unfilteredReads = requestedProductCode ? null : createCustomerReads(null, false)
+  const unfilteredReadPromise = unfilteredReads
+    ? Promise.all([unfilteredReads.countPromise, unfilteredReads.initialPagePromise])
+    : Promise.resolve(null)
+  const [catalogResult, customerMetrics, unfilteredReadResults] = await Promise.all([
+    productCatalogPromise,
+    customerMetricsPromise,
+    unfilteredReadPromise,
+  ])
+  const { products, productError } = catalogResult
   const productOptions = resolveCustomerProductOptions(products, true)
   const selectedOption = productOptions.find(option => option.code === requestedProductCode)
   const selectedProduct = selectedOption?.product
@@ -68,35 +112,9 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   const invalidProduct = Boolean(requestedProductCode && !selectedProduct)
   const productScope = getCustomerProductScope(companyId, productId)
 
-  const searchFilter = term
-    ? `name.ilike.%${term}%,trade_name.ilike.%${term}%,tax_id.ilike.%${term}%,phone.ilike.%${term}%,mobile_phone.ilike.%${term}%,whatsapp.ilike.%${term}%`
-    : null
-  const listFilters = { companyId, status, searchFilter, productScope }
-  const productRelation = productScope ? ',customer_products!inner(product_id,company_id)' : ''
-  const countRelations = `${searchFilter ? ',people!inner(id)' : ''}${productRelation}`
-  let countQuery = supabase.from('customers').select(`id${countRelations}`, { count: 'exact', head: true })
-  countQuery = applyCustomerListFilters(countQuery, listFilters)
-  const countPromise = productError || invalidProduct
-    ? { count: 0, error: productError }
-    : countQuery
-  const requestedPage = parseCustomerPage(params.page)
-  const buildCustomerQuery = () => {
-    let customerQuery = supabase.from('customers')
-      .select(`id,person_id,status,since,people!inner(id,kind,name,trade_name,tax_id,email,phone,mobile_phone,whatsapp)${productRelation}`)
-      .order('created_at', { ascending: false })
-    customerQuery = applyCustomerListFilters(customerQuery, listFilters)
-    return customerQuery
-  }
-  // The common first page does not depend on the count result. Fetch both in
-  // parallel; only out-of-range later pages need a second, corrected read.
-  const initialPagePromise = requestedPage === 1 && !productError && !invalidProduct
-    ? buildCustomerQuery().range(0, 24)
-    : Promise.resolve(null)
-  const [countResult, initialPageResult, customerMetrics] = await Promise.all([
-    countPromise,
-    initialPagePromise,
-    customerMetricsPromise,
-  ])
+  const reads = unfilteredReads ?? createCustomerReads(productScope, Boolean(productError || invalidProduct))
+  const [resolvedCountResult, initialPageResult] = unfilteredReadResults ?? await Promise.all([reads.countPromise, reads.initialPagePromise])
+  const countResult = productError ? { count: 0, error: productError } : resolvedCountResult
   const { count, error: countError } = countResult
 
   const totalCount = countError ? 0 : count ?? 0
@@ -110,7 +128,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
       ? { data: [], error: productError }
       : initialPageResult && pagination.page === 1
         ? initialPageResult
-        : await buildCustomerQuery().range(pagination.from, pagination.to)
+        : await trace.measure('customer_requested_page', () => reads.buildCustomerQuery().range(pagination.from, pagination.to), result => result.data?.length)
   const { data: customerData, error: queryError } = customerResult
   const customerError = Boolean(productError || countError || queryError)
   const customers = (customerData ?? []) as unknown as CustomerRow[]
@@ -125,6 +143,8 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   const noticeIsSuccess = ['customer-created', 'customer-updated', 'customer-created-schema-pending', 'customer-updated-schema-pending', 'lead-converted'].includes(noticeParam)
   const exportFilters = { searchTerm: term, status: status as 'all' | 'active' | 'inactive', productCode: productCode || null }
   const visibleCustomerIds = customers.map(customer => customer.id)
+  trace.record('server_render_preparation', performance.now() - totalStarted, customers.length)
+  trace.finish(customers.length)
 
   return (
     <CustomerSelectionProvider companyId={companyId} filters={exportFilters}>
@@ -136,8 +156,8 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
           <p className="page-subtitle">Pesquise e acompanhe os cadastros comerciais de pessoas físicas e jurídicas.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link href="/clientes/importar" className="btn-base btn-secondary btn-sm">Importar clientes históricos</Link>
-          <Link href="/clientes/novo" className="btn-base btn-primary btn-sm">Novo cliente</Link>
+          <Link href="/clientes/importar" prefetch={false} className="btn-base btn-secondary btn-sm">Importar clientes históricos</Link>
+          <Link href="/clientes/novo" prefetch={false} className="btn-base btn-primary btn-sm">Novo cliente</Link>
         </div>
       </header>
       <section aria-label="Indicadores de clientes da empresa ativa" className="mb-4 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
@@ -146,7 +166,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
         <Card compact label="Clientes inativos" value={metricValue(inactiveCustomersMetric)} detail="Status inativo" accent="bg-slate-400" />
         <Card compact label="Novos nos últimos 7 dias" value={metricValue(newCustomersMetric)} detail="Data de cadastro" accent="bg-cyan" />
       </section>
-      {notice && <p role={noticeIsSuccess ? 'status' : 'alert'} className={`msg-base mt-4 ${noticeIsSuccess ? 'msg-success' : 'msg-danger'}`}>{notice}{customerParam && <Link className="ml-2 font-semibold underline" href={`/clientes/${customerParam}`}>Abrir ficha 360°</Link>}</p>}
+      {notice && <p role={noticeIsSuccess ? 'status' : 'alert'} className={`msg-base mt-4 ${noticeIsSuccess ? 'msg-success' : 'msg-danger'}`}>{notice}{customerParam && <Link className="ml-2 font-semibold underline" href={`/clientes/${customerParam}`} prefetch={false}>Abrir ficha 360°</Link>}</p>}
       <Panel title="Clientes cadastrados" aside={countError ? 'Total indisponível' : `${totalCount} registros`}>
         <div className="customer-export-compact"><CustomerExportToolbar filters={exportFilters} totalCount={totalCount} /></div>
         <form method="get" className="filter-toolbar m-3">
@@ -192,7 +212,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
                   <div className={styles.mobileCustomerHeading}>
                     <SelectCustomerRow customerId={customer.id} customerName={person.trade_name || person.name} />
                     <div className={styles.mobileCustomerIdentity}>
-                      <Link href={`/clientes/${customer.id}`} className={styles.mobileCustomerName}>{person.name}</Link>
+                      <Link href={`/clientes/${customer.id}`} prefetch={false} className={styles.mobileCustomerName}>{person.name}</Link>
                       {person.trade_name && <p className={styles.mobileCustomerTradeName}>{person.trade_name}</p>}
                     </div>
                     <span className={`${styles.mobileCustomerStatus} ${statusColors[customer.status] ?? statusColors.active}`}>{statusLabels[customer.status] ?? customer.status}</span>
@@ -204,8 +224,8 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
                     {person.email && <div><dt>E-mail</dt><dd><a href={`mailto:${person.email}`}>{person.email}</a></dd></div>}
                   </dl>
                   <div className={styles.mobileCustomerActions}>
-                    <Link href={`/clientes/${customer.id}`} className="btn-base btn-secondary btn-sm">Ficha 360°</Link>
-                    <Link href={`/clientes/${customer.id}/editar`} className="btn-base btn-secondary btn-sm">Editar</Link>
+                    <Link href={`/clientes/${customer.id}`} prefetch={false} className="btn-base btn-secondary btn-sm">Ficha 360°</Link>
+                    <Link href={`/clientes/${customer.id}/editar`} prefetch={false} className="btn-base btn-secondary btn-sm">Editar</Link>
                     {whatsappHref && <a href={whatsappHref} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" className="btn-base btn-success btn-sm">WhatsApp</a>}
                   </div>
                 </article>
@@ -236,7 +256,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
                     <tr key={customer.id} className="border-t border-slate-100 hover:bg-slate-50/50 transition-colors">
                       <td className={`${td} font-semibold`}>
                         <SelectCustomerRow customerId={customer.id} customerName={person.trade_name || person.name} />
-                        <Link href={`/clientes/${customer.id}`} className="font-semibold text-blue hover:underline">{person.name}</Link>
+                        <Link href={`/clientes/${customer.id}`} prefetch={false} className="font-semibold text-blue hover:underline">{person.name}</Link>
                         {person.trade_name && <span className="block text-xs font-normal text-muted">{person.trade_name}</span>}
                       </td>
                       <td className={td}>{person.kind === 'individual' ? 'Pessoa física' : 'Pessoa jurídica'}</td>
@@ -247,8 +267,8 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
                       </td>
                       <td className={`${td} crm-action-group`}>
                         <div className="flex flex-wrap items-center gap-1.5">
-                        <Link href={`/clientes/${customer.id}`} className="btn-base btn-secondary btn-sm">Visualizar</Link>
-                        <Link href={`/clientes/${customer.id}/editar`} className="btn-base btn-secondary btn-sm">Editar</Link>
+                        <Link href={`/clientes/${customer.id}`} prefetch={false} className="btn-base btn-secondary btn-sm">Visualizar</Link>
+                        <Link href={`/clientes/${customer.id}/editar`} prefetch={false} className="btn-base btn-secondary btn-sm">Editar</Link>
                         {whatsappHref ? (
                           <a href={whatsappHref} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" className="btn-base btn-success btn-sm">WhatsApp</a>
                         ) : (
@@ -268,11 +288,11 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
         {!customerError && totalCount > 0 && (
           <nav aria-label="Paginação de clientes" className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4 text-sm">
             {pagination.page > 1 ? (
-              <Link href={customerPageHref(pagination.page - 1, { term, status, productCode })} className="btn-base btn-secondary btn-sm">Anterior</Link>
+              <Link href={customerPageHref(pagination.page - 1, { term, status, productCode })} prefetch={false} className="btn-base btn-secondary btn-sm">Anterior</Link>
             ) : <span aria-disabled="true" className="btn-base btn-secondary btn-sm opacity-50">Anterior</span>}
             <span className="text-center text-muted">Página {pagination.page} de {pagination.totalPages} · {pagination.firstRecord}–{pagination.lastRecord} de {totalCount}</span>
             {pagination.page < pagination.totalPages ? (
-              <Link href={customerPageHref(pagination.page + 1, { term, status, productCode })} className="btn-base btn-secondary btn-sm">Próxima</Link>
+              <Link href={customerPageHref(pagination.page + 1, { term, status, productCode })} prefetch={false} className="btn-base btn-secondary btn-sm">Próxima</Link>
             ) : <span aria-disabled="true" className="btn-base btn-secondary btn-sm opacity-50">Próxima</span>}
           </nav>
         )}

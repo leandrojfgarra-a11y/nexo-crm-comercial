@@ -4,7 +4,7 @@ import { cache } from 'react'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { resolveTenantContext, type TenantContext } from '@/lib/tenant/context'
-import { resolveCommercialAuthorizationForVerifiedUser } from '@/lib/tenant/commercial-authorization.resolve'
+import { resolveCommercialAuthorizationForVerifiedUser, type CommercialAuthorizationTiming } from '@/lib/tenant/commercial-authorization.resolve'
 import { CommercialAuthorizationError, assertCommercialGate, isCommercialAdministrator, resolveCommercialActor } from '@/lib/tenant/commercial-authorization'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -28,23 +28,25 @@ export async function resolveAdministrativeCommercialActor(supabase: SupabaseCli
  * database-derived seller identity and persistent feature gate. This does not
  * replace the existing administrative tenant resolver.
  */
-const resolveCommercialAuthorizationForClient = cache(async (sessionClient: SupabaseClient) => {
+const resolveCommercialAuthorizationForClient = cache(async (sessionClient: SupabaseClient, timing?: CommercialAuthorizationTiming) => {
+  const authStarted = performance.now()
   const { data: { user }, error: authError } = await sessionClient.auth.getUser()
+  timing?.('auth.user', performance.now() - authStarted)
   if (authError || !user) throw new CommercialAuthorizationError('unauthenticated')
 
-  return resolveCommercialAuthorizationForVerifiedUser(sessionClient, user)
+  return resolveCommercialAuthorizationForVerifiedUser(sessionClient, user, timing)
 })
 
-export async function resolveCommercialAuthorization(supabase?: SupabaseClient) {
+export async function resolveCommercialAuthorization(supabase?: SupabaseClient, timing?: CommercialAuthorizationTiming) {
   const sessionClient = supabase ?? await createClient()
-  return resolveCommercialAuthorizationForClient(sessionClient)
+  return resolveCommercialAuthorizationForClient(sessionClient, timing)
 }
 
 export { resolveCommercialAuthorizationForVerifiedUser } from '@/lib/tenant/commercial-authorization.resolve'
 
 /** Commercial routes admit seller only after a valid DB identity and open DB gate. */
-export async function resolveCommercialModuleActor(supabase?: SupabaseClient) {
-  const context = await resolveCommercialAuthorization(supabase)
+export async function resolveCommercialModuleActor(supabase?: SupabaseClient, timing?: CommercialAuthorizationTiming) {
+  const context = await resolveCommercialAuthorization(supabase, timing)
   try {
     assertCommercialGate(context.actor, context.sellerGateEnabled)
   } catch (error) {

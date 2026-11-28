@@ -62,7 +62,7 @@ test('seller-readable customer/proposal views use commercial auth; writes and pr
   ]
   for (const path of readable) {
     const source = readFileSync(new URL(path, import.meta.url), 'utf8')
-    assert.match(source, /resolveCommercialModuleActor/, path)
+    assert.match(source, /resolveCommercialModuleActor|resolveCustomerPageActor/, path)
   }
   const administrative = [
     '../app/clientes/actions.ts', '../app/clientes/[id]/editar/page.tsx', '../app/clientes/importar/actions.ts',

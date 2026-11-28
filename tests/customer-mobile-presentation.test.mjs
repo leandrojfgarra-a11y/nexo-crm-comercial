@@ -17,7 +17,7 @@ test('cartões usam os mesmos clientes carregados e mantêm campos opcionais seg
 test('cartões mantêm ações da listagem e condicionam WhatsApp a telefone válido', () => {
   assert.match(page, /phoneForWhatsApp\(person\.whatsapp \|\| person\.mobile_phone \|\| person\.phone/)
   assert.match(page, /\{whatsappHref && <a href=\{whatsappHref\}/)
-  assert.match(page, /href=\{`\/clientes\/\$\{customer\.id\}`} className=\{styles\.mobileCustomerName\}/)
+  assert.match(page, /href=\{`\/clientes\/\$\{customer\.id\}`} prefetch=\{false\} className=\{styles\.mobileCustomerName\}/)
   assert.match(page, /href=\{`\/clientes\/\$\{customer\.id\}\/editar`\}/)
   assert.match(page, /<SelectCustomerRow customerId=\{customer\.id\}/)
   assert.doesNotMatch(page, /customers\.map\(customer => \{[\s\S]{0,220}role="admin"/)

@@ -8,8 +8,9 @@ import { DOCUMENT_CATEGORIES, DOCUMENT_CATEGORY_LABELS, isUuid } from '@/lib/cus
 import { createClient } from '@/lib/supabase/server'
 import { formatAccountantDocument } from '@/lib/accountant-documents'
 import { uniqueDisplayPhoneNumbers } from '@/lib/customer-overview'
-import { hasBusinessActivitySchema, hasClicksignContractSchema, hasCompleteAccountantSchema, hasCompleteCustomerSchema, hasCustomerProductSchema, hasHistoricalCustomerImportSchema } from '@/lib/customer-schema'
-import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
+import { getCustomerOverviewSchema, hasBusinessActivitySchema, hasClicksignContractSchema, hasCompleteAccountantSchema, hasCompleteCustomerSchema } from '@/lib/customer-schema'
+import { resolveCustomerPageActor } from '@/lib/customer-page-authorization.server'
+import { createCustomerPerformanceTrace } from '@/lib/customer-performance.server'
 import styles from '../customer-detail.module.css'
 
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string; notice?: string; file?: string; category?: string }> }
@@ -36,12 +37,14 @@ const tabs = [
 ] as const
 
 export default async function CustomerDetail({ params, searchParams }: Props) {
+  const trace = createCustomerPerformanceTrace('detail')
+  const totalStarted = performance.now()
   const { id } = await params
   if (!isUuid(id)) notFound()
   const query = await searchParams
   const category = DOCUMENT_CATEGORIES.includes(query.category as typeof DOCUMENT_CATEGORIES[number]) ? query.category : 'all'
   const supabase = await createClient()
-  const { tenant, actor } = await resolveCommercialModuleActor(supabase)
+  const { tenant, actor } = await trace.measure('commercial_authorization', () => resolveCustomerPageActor(supabase, trace.enabled ? trace.record : undefined))
   const visibleTabs = actor.isAdministrator ? tabs : tabs.filter(([key]) => !['accountant', 'documents', 'contracts'].includes(key))
   const tab = visibleTabs.some(([key]) => key === query.tab) ? query.tab! : 'overview'
   const { companyId } = tenant
@@ -50,15 +53,17 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
   const needsOverview = tab === 'overview'
   const needsAccountant = tab === 'accountant' && actor.isAdministrator
   const needsContracts = tab === 'contracts' && actor.isAdministrator
-  const [{ data: customer, error }, schemaReady, accountantDetailsReady, businessActivityReady, historicalImportReady, clicksignReady, customerProductSchemaReady] = await Promise.all([
-    supabase.from('customers').select('*,people(*)').eq('company_id', companyId).eq('id', id).maybeSingle(),
-    needsCustomerSchema ? hasCompleteCustomerSchema(supabase) : Promise.resolve(false),
-    needsAccountant ? hasCompleteAccountantSchema(supabase) : Promise.resolve(false),
-    tab === 'fiscal' ? hasBusinessActivitySchema(supabase) : Promise.resolve(false),
-    needsOverview ? hasHistoricalCustomerImportSchema(supabase) : Promise.resolve(false),
-    needsContracts ? hasClicksignContractSchema(supabase) : Promise.resolve(false),
-    needsOverview ? hasCustomerProductSchema(supabase) : Promise.resolve(false),
+  const [{ data: customer, error }, schemaReady, accountantDetailsReady, businessActivityReady, overviewSchema, clicksignReady] = await Promise.all([
+    trace.measure('customer_row_and_person', () => supabase.from('customers').select('*,people(*)').eq('company_id', companyId).eq('id', id).maybeSingle()),
+    needsCustomerSchema ? trace.measure('schema.customer', () => hasCompleteCustomerSchema(supabase)) : Promise.resolve(false),
+    needsAccountant ? trace.measure('schema.accountant', () => hasCompleteAccountantSchema(supabase)) : Promise.resolve(false),
+    tab === 'fiscal' ? trace.measure('schema.business_activity', () => hasBusinessActivitySchema(supabase)) : Promise.resolve(false),
+    needsOverview
+      ? trace.measure('schema.customer_overview', () => getCustomerOverviewSchema(supabase))
+      : Promise.resolve({ historicalImportReady: false, customerProductSchemaReady: false }),
+    needsContracts ? trace.measure('schema.clicksign', () => hasClicksignContractSchema(supabase)) : Promise.resolve(false),
   ])
+  const { historicalImportReady, customerProductSchemaReady } = overviewSchema
   if (error || !customer) notFound()
   const person = (Array.isArray(customer.people) ? customer.people[0] : customer.people) as {
     kind: string; name: string; trade_name: string | null; tax_id: string | null; email: string | null; phone: string | null; whatsapp?: string | null; mobile_phone?: string | null;
@@ -70,7 +75,7 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
   }
 
   const customerProductsPromise = customerProductSchemaReady && actor.isAdministrator
-    ? supabase.from('customer_products').select('product_id,products(name)').eq('company_id', companyId).eq('customer_id', id)
+    ? trace.measure('customer_products', () => supabase.from('customer_products').select('product_id,products(name)').eq('company_id', companyId).eq('customer_id', id), result => result.data?.length)
     : Promise.resolve({ data: [] })
   const needsHistory = needsOverview || tab === 'activities'
   const needsOpportunities = needsHistory || tab === 'opportunities'
@@ -80,31 +85,31 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
   const [customerProductResult, activityResult, opportunityResult, proposalResult, documentResult, contractResult, sellerResult, accountantResult, accountantListResult, customerSellerResult] = await Promise.all([
     customerProductsPromise,
     needsHistory
-      ? supabase.from('activities').select(activityColumns).eq('company_id', companyId).eq('person_id', customer.person_id).order('created_at', { ascending: false }).limit(100)
+      ? trace.measure('activities', () => supabase.from('activities').select(activityColumns).eq('company_id', companyId).eq('person_id', customer.person_id).order('created_at', { ascending: false }).limit(100), result => result.data?.length)
       : Promise.resolve({ data: [] }),
     needsOpportunities
-      ? db.from('opportunities').select(opportunityColumns).eq('company_id', companyId).eq('person_id', customer.person_id).order('created_at', { ascending: false }).limit(100)
+      ? trace.measure<any>('opportunities', () => db.from('opportunities').select(opportunityColumns).eq('company_id', companyId).eq('person_id', customer.person_id).order('created_at', { ascending: false }).limit(100), result => result.data?.length)
       : Promise.resolve({ data: [] }),
     needsOverview || tab === 'proposals'
-      ? db.from('proposals').select(proposalColumns).eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(100)
+      ? trace.measure<any>('proposals', () => db.from('proposals').select(proposalColumns).eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(100), result => result.data?.length)
       : Promise.resolve({ data: [] }),
     tab === 'documents' && actor.isAdministrator
-      ? supabase.from('customer_documents').select('id,name,category,description,original_file_name,mime_type,file_size,uploaded_by_email,created_at,updated_at').eq('company_id', companyId).eq('customer_id', id).is('deleted_at', null).order('created_at', { ascending: false }).limit(200)
+      ? trace.measure('customer_documents', () => supabase.from('customer_documents').select('id,name,category,description,original_file_name,mime_type,file_size,uploaded_by_email,created_at,updated_at').eq('company_id', companyId).eq('customer_id', id).is('deleted_at', null).order('created_at', { ascending: false }).limit(200), result => result.data?.length)
       : Promise.resolve({ data: [] }),
     needsContracts
-      ? db.from('customer_contracts').select(clicksignReady ? 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id,clicksign_envelope_id,clicksign_status' : 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id').eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(200)
+      ? trace.measure<any>('customer_contracts', () => db.from('customer_contracts').select(clicksignReady ? 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id,clicksign_envelope_id,clicksign_status' : 'id,contract_number,title,contract_type,description,signed_at,effective_from,effective_until,contract_value,status,seller_id,original_file_name,mime_type,file_size,created_by_email,created_at,proposal_id').eq('company_id', companyId).eq('customer_id', id).order('created_at', { ascending: false }).limit(200), result => result.data?.length)
       : Promise.resolve({ data: [] }),
     needsContracts
-      ? supabase.from('sellers').select('id,name').eq('company_id', companyId).eq('active', true).order('name')
+      ? trace.measure('sellers', () => supabase.from('sellers').select('id,name').eq('company_id', companyId).eq('active', true).order('name'), result => result.data?.length)
       : Promise.resolve({ data: [] }),
     needsAccountant && schemaReady && customer.accountant_id
-      ? supabase.from('accountants').select(accountantDetailsReady ? 'id,kind,name,trade_name,tax_id,contact_name,email,phone,mobile_phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state,active' : 'id,name,email,phone,active').eq('id', customer.accountant_id).eq('company_id', companyId).maybeSingle()
+      ? trace.measure('accountant', () => supabase.from('accountants').select(accountantDetailsReady ? 'id,kind,name,trade_name,tax_id,contact_name,email,phone,mobile_phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state,active' : 'id,name,email,phone,active').eq('id', customer.accountant_id).eq('company_id', companyId).maybeSingle())
       : Promise.resolve({ data: null }),
     needsAccountant && schemaReady
-      ? supabase.from('accountants').select(accountantDetailsReady ? 'id,kind,name,trade_name,tax_id,contact_name,email,phone,mobile_phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state,active' : 'id,name,email,phone,active').eq('company_id', companyId).order('name')
+      ? trace.measure('accountant_list', () => supabase.from('accountants').select(accountantDetailsReady ? 'id,kind,name,trade_name,tax_id,contact_name,email,phone,mobile_phone,whatsapp,postal_code,address_line,address_number,address_extra,district,city,state,active' : 'id,name,email,phone,active').eq('company_id', companyId).order('name'), result => result.data?.length)
       : Promise.resolve({ data: [] }),
     needsAccountant && schemaReady && customer.seller_id
-      ? supabase.from('sellers').select('name').eq('id', customer.seller_id).eq('company_id', companyId).maybeSingle()
+      ? trace.measure('customer_seller', () => supabase.from('sellers').select('name').eq('id', customer.seller_id).eq('company_id', companyId).maybeSingle())
       : Promise.resolve({ data: null }),
   ])
   const customerProductRows = customerProductResult.data
@@ -123,13 +128,13 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
   const contractIds = (contracts ?? []).map(item => item.id)
   const [{ data: events }, { data: stages }, { data: contractHistory }] = await Promise.all([
     needsHistory && opportunityIds.length
-      ? supabase.from('opportunity_events').select('id,opportunity_id,event_type,note,created_at').eq('company_id', companyId).in('opportunity_id', opportunityIds).order('created_at', { ascending: false }).limit(100)
+      ? trace.measure('opportunity_events', () => supabase.from('opportunity_events').select('id,opportunity_id,event_type,note,created_at').eq('company_id', companyId).in('opportunity_id', opportunityIds).order('created_at', { ascending: false }).limit(100), result => result.data?.length)
       : Promise.resolve({ data: [] }),
     tab === 'opportunities' && stageIds.length
-      ? supabase.from('pipeline_stages').select('id,name').in('id', stageIds)
+      ? trace.measure('pipeline_stages', () => supabase.from('pipeline_stages').select('id,name').in('id', stageIds), result => result.data?.length)
       : Promise.resolve({ data: [] }),
     needsContracts && contractIds.length
-      ? supabase.from('customer_contract_status_history').select('id,contract_id,previous_status,new_status,note,changed_by_email,changed_at').eq('company_id', companyId).in('contract_id', contractIds).order('changed_at', { ascending: false }).limit(300)
+      ? trace.measure('contract_status_history', () => supabase.from('customer_contract_status_history').select('id,contract_id,previous_status,new_status,note,changed_by_email,changed_at').eq('company_id', companyId).in('contract_id', contractIds).order('changed_at', { ascending: false }).limit(300), result => result.data?.length)
       : Promise.resolve({ data: [] }),
   ])
   const stageNames = new Map((stages ?? []).map(stage => [stage.id, stage.name]))
@@ -143,19 +148,21 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
   ].sort((a,b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
   const shownDocuments = category === 'all' ? documents ?? [] : (documents ?? []).filter(item => item.category === category)
   const fileNotice = query.file ? fileMessages[query.file] : undefined
+  trace.record('server_render_preparation', performance.now() - totalStarted)
+  trace.finish()
   const generalNotice = query.notice === 'activity-created' ? 'Atividade registrada com sucesso.' : undefined
   const address = [person.address_line, person.address_number, person.address_extra, person.district, person.city, person.state, person.postal_code].filter(Boolean).join(', ')
   const overviewTaxId = formatAccountantDocument(person.tax_id, person.kind === 'individual' ? 'individual' : 'office')
   const overviewContact = [person.email, ...uniqueDisplayPhoneNumbers([person.phone, person.mobile_phone, person.whatsapp])].filter(Boolean).join(' · ')
 
   return <div className={styles.customerDetail}>
-    <Link href="/clientes" className="mb-5 inline-block text-sm font-semibold text-blue">← Voltar para clientes</Link>
+    <Link href="/clientes" prefetch={false} className="mb-5 inline-block text-sm font-semibold text-blue">← Voltar para clientes</Link>
     <PageHeader eyebrow="Relacionamento · Ficha 360°" title={person.name} subtitle={person.trade_name ? `${person.trade_name} · ${person.kind === 'individual' ? 'Pessoa física' : 'Pessoa jurídica'}` : person.kind === 'individual' ? 'Pessoa física' : 'Pessoa jurídica'} {...(actor.isAdministrator ? { action: 'Editar cadastro', href: `/clientes/${id}/editar` } : {})} />
     {query.notice?.startsWith('customer-') && <Notice success={query.notice !== 'customer-products-error'}>{query.notice === 'customer-products-error' ? 'Cliente salvo, mas não foi possível salvar os produtos contratados. Revise o catálogo e tente novamente.' : query.notice.includes('schema-pending') ? 'Cadastro salvo com os campos disponíveis. A migration complementar ainda é necessária para gravar todos os campos fiscais e vínculos.' : query.notice === 'customer-created' ? 'Cliente cadastrado com sucesso.' : 'Cadastro atualizado com sucesso.'}</Notice>}
     {generalNotice && <Notice success>{generalNotice}</Notice>}
     {fileNotice && <Notice success={successFiles.has(query.file ?? '')}>{fileNotice}</Notice>}
     <nav aria-label="Abas da ficha do cliente" className="customer-detail-tabs mb-5 flex gap-1.5 overflow-x-auto border-b border-slate-200 pb-2">
-      {visibleTabs.map(([key, title]) => <Link key={key} href={`/clientes/${id}?tab=${key}#${key}`} aria-current={tab === key ? 'page' : undefined} className={`crm-tab shrink-0 rounded-lg px-3 py-2 text-sm font-semibold ${tab === key ? 'crm-tab-active' : 'crm-tab-inactive'}`}>{title}</Link>)}
+    {visibleTabs.map(([key, title]) => <Link key={key} href={`/clientes/${id}?tab=${key}#${key}`} prefetch={false} aria-current={tab === key ? 'page' : undefined} className={`crm-tab shrink-0 rounded-lg px-3 py-2 text-sm font-semibold ${tab === key ? 'crm-tab-active' : 'crm-tab-inactive'}`}>{title}</Link>)}
     </nav>
 
     {tab === 'overview' && <>
@@ -174,7 +181,7 @@ export default async function CustomerDetail({ params, searchParams }: Props) {
 
     {tab === 'opportunities' && <Panel title="Oportunidades relacionadas">{!opportunities?.length ? <p className="p-5 text-sm text-muted">Nenhuma oportunidade vinculada.</p> : <div className="divide-y divide-slate-100">{opportunities.map(item => <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 p-5"><div><p className="font-semibold">{item.title}</p><p className="text-sm text-muted">{stageNames.get(item.stage_id) ?? item.status} · {item.expected_close_date ?? 'Sem previsão'}</p></div><p className="text-sm font-semibold">{item.estimated_value == null ? '—' : Number(item.estimated_value).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p></div>)}</div>}</Panel>}
 
-    {tab === 'proposals' && <Panel title="Propostas comerciais">{!proposals?.length ? <p className="p-5 text-sm text-muted">Nenhuma proposta vinculada. O aceite continua separado da confirmação interna.</p> : <div className="divide-y divide-slate-100">{proposals.map(item => <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 p-5"><div><Link href={`/propostas/${item.id}`} className="font-semibold text-blue hover:underline">{item.proposal_number}</Link><p className="text-sm text-muted">Versão {item.current_version ?? '—'} · validade {item.valid_until ?? 'não definida'}</p></div><span className="text-sm">{item.status}</span></div>)}</div>}</Panel>}
+    {tab === 'proposals' && <Panel title="Propostas comerciais">{!proposals?.length ? <p className="p-5 text-sm text-muted">Nenhuma proposta vinculada. O aceite continua separado da confirmação interna.</p> : <div className="divide-y divide-slate-100">{proposals.map(item => <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 p-5"><div><Link href={`/propostas/${item.id}`} prefetch={false} className="font-semibold text-blue hover:underline">{item.proposal_number}</Link><p className="text-sm text-muted">Versão {item.current_version ?? '—'} · validade {item.valid_until ?? 'não definida'}</p></div><span className="text-sm">{item.status}</span></div>)}</div>}</Panel>}
 
     {tab === 'documents' && <div id="documents" className={`${styles.customerDocuments} grid gap-4 xl:grid-cols-[minmax(300px,0.8fr)_minmax(0,1.2fr)]`}><Panel title="Adicionar documento"><div className="p-4"><p className="mb-3 text-sm text-muted">PDF, JPG, PNG ou DOCX · máximo 10 MB · arquivos privados.</p><form action="/api/customer-files" method="post" encType="multipart/form-data" className="grid gap-2.5"><input type="hidden" name="intent" value="upload_document" /><input type="hidden" name="customer_id" value={id} /><label className="grid gap-1 text-sm font-medium">Nome do documento<input name="name" required minLength={2} className={input} /></label><label className="grid gap-1 text-sm font-medium">Categoria<select name="category" required className={input}>{DOCUMENT_CATEGORIES.map(value => <option key={value} value={value}>{DOCUMENT_CATEGORY_LABELS[value]}</option>)}</select></label><label className="grid gap-1 text-sm font-medium">Descrição<textarea name="description" rows={2} className={input} /></label><label className="grid gap-1 text-sm font-medium">Arquivo<input name="file" type="file" required accept=".pdf,.jpg,.jpeg,.png,.docx,application/pdf,image/jpeg,image/png,application/vnd.openxmlformats-officedocument.wordprocessingml.document" className={input} /></label><button className="w-fit rounded-lg bg-blue px-4 py-2 text-xs font-semibold text-white">Enviar documento</button></form></div></Panel>
       <Panel title="Documentos do cliente" aside={`${shownDocuments.length} arquivos`}><form method="get" className="flex flex-wrap items-end gap-3 border-b border-slate-100 p-4"><input type="hidden" name="tab" value="documents" /><label className="grid gap-1 text-sm font-medium">Categoria<select name="category" defaultValue={category} className={input}><option value="all">Todas</option>{DOCUMENT_CATEGORIES.map(value => <option key={value} value={value}>{DOCUMENT_CATEGORY_LABELS[value]}</option>)}</select></label><button className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold">Filtrar</button></form>
