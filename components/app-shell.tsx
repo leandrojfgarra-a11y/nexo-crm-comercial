@@ -45,11 +45,17 @@ function MenuIcon({ open }: { open: boolean }) {
   </svg>
 }
 
+type CommercialNavigationState =
+  | { status: 'loading' }
+  | { status: 'ready'; role: 'owner' | 'admin' | 'seller' }
+  | { status: 'blocked' }
+  | { status: 'error' }
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [dark, setDark] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const pathname = usePathname()
-  const [commercialAccess, setCommercialAccess] = useState<{ role: 'owner' | 'admin' | 'seller'; enabled: boolean } | null>(null)
+  const [commercialAccess, setCommercialAccess] = useState<CommercialNavigationState>({ status: 'loading' })
   const mobileNavTriggerRef = useRef<HTMLButtonElement>(null)
   const mobileNavCloseRef = useRef<HTMLButtonElement>(null)
   const mobileNavPanelRef = useRef<HTMLElement>(null)
@@ -59,18 +65,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (['/login', '/cadastro-empresa', '/auth/callback', '/primeiro-acesso'].includes(pathname)) {
-      setCommercialAccess(null)
+      setCommercialAccess({ status: 'blocked' })
       return
     }
+    setCommercialAccess({ status: 'loading' })
     const controller = new AbortController()
     fetch('/api/commercial-context', { cache: 'no-store', signal: controller.signal })
-      .then(async response => response.ok ? response.json() : null)
+      .then(async response => {
+        if (!response.ok) throw new Error('commercial context unavailable')
+        return response.json()
+      })
       .then(result => {
         if (result && ['owner', 'admin', 'seller'].includes(result.role)) {
-          setCommercialAccess({ role: result.role, enabled: result.enabled === true })
-        } else setCommercialAccess(null)
+          if (result.enabled === true) setCommercialAccess({ status: 'ready', role: result.role })
+          else setCommercialAccess({ status: 'blocked' })
+        } else setCommercialAccess({ status: 'blocked' })
       })
-      .catch(() => setCommercialAccess(null))
+      .catch(error => {
+        if (error?.name !== 'AbortError') setCommercialAccess({ status: 'error' })
+      })
     return () => controller.abort()
   }, [pathname])
 
@@ -155,7 +168,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   const sellerAllowedPaths = new Set(['/', '/funil', '/clientes', '/leads', '/agenda', '/oportunidades', '/propostas', '/produtos', '/metas', '/comissoes'])
-  const visibleNav = !commercialAccess?.enabled
+  const visibleNav = commercialAccess.status !== 'ready'
     ? []
     : commercialAccess.role === 'seller'
       ? nav.map(group => ({ ...group, links: group.links.filter(([, href]) => sellerAllowedPaths.has(href)) })).filter(group => group.links.length > 0)
@@ -170,6 +183,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </Link>
     })}</div>
   </section>)
+  const navigationStatus = commercialAccess.status === 'loading'
+    ? 'Carregando a navegação autorizada…'
+    : commercialAccess.status === 'error'
+      ? 'Não foi possível validar seu acesso agora. Tente atualizar a página.'
+      : commercialAccess.status === 'blocked'
+        ? 'O acesso comercial ainda não está liberado para este perfil.'
+        : null
+  const navigationContent = () => navigationStatus
+    ? <p className={shellStyles.navigationStatus} role="status" aria-live="polite">{navigationStatus}</p>
+    : navItems()
 
   if (pathname === '/login' || pathname === '/cadastro-empresa' || pathname === '/auth/callback' || pathname === '/primeiro-acesso') return children
   if (pathname.startsWith('/p/')) return children
@@ -177,24 +200,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   if (/^\/propostas\/[^/]+\/imprimir$/.test(pathname)) return children
 
   return <div className={dark ? 'dark-theme min-h-screen' : 'min-h-screen'}>
-    <aside className="fixed inset-y-0 left-0 z-20 hidden w-[240px] flex-col bg-navy text-white shadow-md lg:flex">
+    <aside className={shellStyles.desktopSidebar}>
       <div className="border-b border-white/10 px-4 py-4"><div className="flex items-center gap-2.5">
         <div className="grid h-9 w-9 place-items-center rounded-lg bg-cyan text-lg font-black text-navy shadow-sm">N</div>
         <div><p className="text-base font-bold tracking-tight">Nexo</p><p className="text-[11px] text-white/60">CRM Comercial</p></div>
       </div></div>
-      <nav className="flex-1 space-y-2 overflow-y-auto px-3 py-3" aria-label="Navegação principal">{navItems()}</nav>
+      <nav className="flex-1 space-y-2 overflow-y-auto px-3 py-3" aria-label="Navegação principal">{navigationContent()}</nav>
       <div className="border-t border-white/10 p-3"><div className="rounded-lg border border-white/5 bg-white/[.06] p-2.5"><p className="text-xs font-semibold">Espaço pessoal</p><p className="mt-0.5 text-[11px] text-white/50">Administrador Nexo</p></div></div>
     </aside>
-    <div className="lg:pl-[240px]">
+    <div className={shellStyles.shellContent}>
       <header className={`${shellStyles.topbar} sticky top-0 z-10 flex h-[60px] items-center justify-between border-b px-3 shadow-sm backdrop-blur-md sm:px-4 md:px-6`}>
-        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3"><button ref={mobileNavTriggerRef} type="button" aria-label={mobileNavOpen ? 'Fechar menu' : 'Abrir menu'} aria-controls="nexo-mobile-navigation" aria-expanded={mobileNavOpen} onClick={() => mobileNavOpen ? closeMobileMenu('dismiss') : openMobileMenu()} className="grid h-9 w-9 place-items-center rounded-md border border-slate-300 bg-white text-slate-700 transition hover:border-blue hover:text-blue focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue/40 lg:hidden"><MenuIcon open={mobileNavOpen} /></button><div className="hidden h-8 w-8 place-items-center rounded-md bg-blue-50 text-xs font-bold text-blue-800 sm:grid">N</div><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[.12em] text-slate-500">Nexo CRM</p><p className="truncate text-sm font-semibold text-slate-800">Comercial</p></div></div>
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3"><button ref={mobileNavTriggerRef} type="button" aria-label={mobileNavOpen ? 'Fechar menu' : 'Abrir menu'} aria-controls="nexo-mobile-navigation" aria-expanded={mobileNavOpen} onClick={() => mobileNavOpen ? closeMobileMenu('dismiss') : openMobileMenu()} className={`${shellStyles.mobileMenuButton} h-9 w-9 place-items-center rounded-md border border-slate-300 bg-white text-slate-700 transition hover:border-blue hover:text-blue focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue/40`}><MenuIcon open={mobileNavOpen} /></button><div className="hidden h-8 w-8 place-items-center rounded-md bg-blue-50 text-xs font-bold text-blue-800 sm:grid">N</div><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[.12em] text-slate-500">Nexo CRM</p><p className="truncate text-sm font-semibold text-slate-800">Comercial</p></div></div>
         <div className="flex shrink-0 items-center gap-2 sm:gap-3">
           <button type="button" onClick={toggleTheme} className="btn-base btn-secondary btn-sm"><span className="sm:hidden">{dark ? 'Claro' : 'Escuro'}</span><span className="hidden sm:inline">{dark ? 'Tema claro' : 'Tema escuro'}</span></button>
           <form action={signOut}><button className="btn-base btn-secondary btn-sm">Sair</button></form>
           <div aria-label="Nexo CRM" className="hidden h-9 w-9 place-items-center rounded-full bg-blue-100 text-xs font-bold text-blue-800 sm:grid">NX</div>
         </div>
       </header>
-      {mobileNavOpen && <div className="fixed inset-0 z-30 bg-slate-950/60 lg:hidden" role="presentation" onClick={() => closeMobileMenu('dismiss')}><aside ref={mobileNavPanelRef} id="nexo-mobile-navigation" role="dialog" aria-modal="true" aria-label="Menu principal" tabIndex={-1} onKeyDown={handleMobileMenuKeyDown} onClick={event => event.stopPropagation()} className="flex h-full w-[min(84vw,320px)] flex-col bg-navy p-3.5 text-white shadow-2xl"><div className="mb-4 flex items-center justify-between border-b border-white/10 pb-3"><div className="flex items-center gap-2"><span className="grid h-8 w-8 place-items-center rounded-md bg-cyan font-bold text-navy">N</span><div><p className="text-sm font-bold">Nexo CRM</p><p className="text-[11px] text-white/55">Comercial</p></div></div><button ref={mobileNavCloseRef} type="button" onClick={() => closeMobileMenu('dismiss')} className="grid h-9 w-9 place-items-center rounded-md border border-white/20 bg-white/5 text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan/70" aria-label="Fechar menu"><MenuIcon open /></button></div><nav className="flex-1 space-y-2 overflow-y-auto" aria-label="Navegação móvel">{navItems()}</nav></aside></div>}
+      {mobileNavOpen && <div className={`${shellStyles.mobileMenuOverlay} fixed inset-0 z-30 bg-slate-950/60`} role="presentation" onClick={() => closeMobileMenu('dismiss')}><aside ref={mobileNavPanelRef} id="nexo-mobile-navigation" role="dialog" aria-modal="true" aria-label="Menu principal" tabIndex={-1} onKeyDown={handleMobileMenuKeyDown} onClick={event => event.stopPropagation()} className="flex h-full w-[min(84vw,320px)] flex-col bg-navy p-3.5 text-white shadow-2xl"><div className="mb-4 flex items-center justify-between border-b border-white/10 pb-3"><div className="flex items-center gap-2"><span className="grid h-8 w-8 place-items-center rounded-md bg-cyan font-bold text-navy">N</span><div><p className="text-sm font-bold">Nexo CRM</p><p className="text-[11px] text-white/55">Comercial</p></div></div><button ref={mobileNavCloseRef} type="button" onClick={() => closeMobileMenu('dismiss')} className="grid h-9 w-9 place-items-center rounded-md border border-white/20 bg-white/5 text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan/70" aria-label="Fechar menu"><MenuIcon open /></button></div><nav className="flex-1 space-y-2 overflow-y-auto" aria-label="Navegação móvel">{navigationContent()}</nav></aside></div>}
       <main className="app-main mx-auto min-h-[calc(100vh-60px)] max-w-[1720px] px-3 py-4 sm:px-4 sm:py-5 md:px-6 xl:px-8">{children}</main>
     </div>
   </div>

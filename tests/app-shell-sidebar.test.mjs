@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 
 const shell = await readFile(new URL('../components/app-shell.tsx', import.meta.url), 'utf8')
 const shellStyles = await readFile(new URL('../components/app-shell.module.css', import.meta.url), 'utf8')
+const globalStyles = await readFile(new URL('../app/globals.css', import.meta.url), 'utf8')
 
 function routesFrom(source) {
   const navigation = source.match(/const nav = \[([\s\S]*?)\n\]/)?.[1]
@@ -47,4 +48,33 @@ test('keeps topbar theme colors inside its CSS Module', () => {
   assert.doesNotMatch(shell, /className="app-topbar/)
   assert.doesNotMatch(shellStyles, /--topbar-|var\(--border\)/)
   assert.match(shellStyles, /:global\(\.dark-theme\) \.topbar/)
+})
+
+test('renders navigation status while authorization is resolving or unavailable without exposing links', () => {
+  assert.match(shell, /status: 'loading'/)
+  assert.match(shell, /status: 'error'/)
+  assert.match(shell, /status: 'blocked'/)
+  assert.match(shell, /Carregando a navegação autorizada/)
+  assert.match(shell, /Não foi possível validar seu acesso/)
+  assert.match(shell, /O acesso comercial ainda não está liberado/)
+  assert.match(shell, /commercialAccess\.status !== 'ready'[\s\S]*?\? \[\]/)
+  assert.match(shell, /setCommercialAccess\(\{ status: 'loading' \}\)/)
+})
+
+test('uses an explicit desktop sidebar and mobile menu breakpoint with aligned content', () => {
+  assert.match(shell, /className=\{shellStyles\.desktopSidebar\}/)
+  assert.match(shell, /className=\{shellStyles\.shellContent\}/)
+  assert.match(shell, /shellStyles\.mobileMenuButton/)
+  assert.match(shell, /shellStyles\.mobileMenuOverlay/)
+  assert.match(shellStyles, /@media \(min-width: 1024px\)[\s\S]*?\.desktopSidebar \{ display: flex; \}[\s\S]*?\.shellContent \{ padding-left: 240px; \}/)
+  assert.match(shellStyles, /\.mobileMenuButton,\s*\.mobileMenuOverlay \{ display: none; \}/)
+})
+
+test('defines shared compatibility classes used by tables and legacy buttons', () => {
+  assert.match(globalStyles, /\.crm-button\s*\{[\s\S]*?display: inline-flex;[\s\S]*?min-height: 36px;/)
+  assert.match(globalStyles, /\.crm-button-primary\s*\{[\s\S]*?background: var\(--color-blue\);/)
+  assert.match(globalStyles, /\.crm-button:focus-visible/)
+  assert.match(globalStyles, /\.crm-button:disabled/)
+  assert.match(globalStyles, /\.crm-action-group:not\(td\)\s*\{[\s\S]*?display: flex;[\s\S]*?flex-wrap: wrap;/)
+  assert.match(globalStyles, /td\.crm-action-group \{ vertical-align: middle; \}/)
 })

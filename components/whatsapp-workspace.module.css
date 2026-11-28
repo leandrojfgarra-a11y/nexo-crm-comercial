@@ -61,8 +61,8 @@
 .searchControl { display: flex; min-width: 0; min-height: 2.35rem; align-items: center; gap: 0.45rem; border: 1px solid var(--wa-border); border-radius: 0.5rem; background: var(--wa-surface); padding: 0 0.55rem; color: var(--wa-muted); }
 .searchControl:focus-within { border-color: var(--wa-blue); box-shadow: 0 0 0 3px rgb(40 120 208 / 0.12); }
 .searchControl > .icon { width: 0.95rem; height: 0.95rem; }
-.searchControl input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--wa-text); padding: 0.4rem 0; font: inherit; font-size: 0.78rem; font-weight: 450; }
-.searchControl input:focus-visible { outline: 0; box-shadow: none; }
+.searchControl input { width: 100%; min-width: 0; min-height: 0; border: 0; outline: 0; background: transparent; box-shadow: none; color: var(--wa-text); padding: 0.4rem 0; font: inherit; font-size: 0.78rem; font-weight: 450; }
+.searchControl input:focus, .searchControl input:focus-visible { border: 0; outline: 0; box-shadow: none; }
 .searchControl input::placeholder { color: var(--wa-muted); opacity: 0.85; }
 .searchControl button { display: grid; width: 1.65rem; height: 1.65rem; place-items: center; flex: 0 0 auto; border: 0; border-radius: 0.35rem; background: transparent; color: var(--wa-muted); cursor: pointer; }
 .searchControl button:hover { background: var(--wa-raised); color: var(--wa-text); }
@@ -80,7 +80,7 @@
 .saveViewButton:disabled { cursor: not-allowed; opacity: 0.5; }
 .viewHint { margin: 0; color: var(--wa-muted); font-size: 0.67rem; text-align: right; }
 .contactList { min-width: 0; }
-.contactRow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.8rem 1rem; border-bottom: 1px solid var(--wa-border); padding: 0.9rem; }
+.contactRow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.7rem 0.9rem; border-bottom: 1px solid var(--wa-border); padding: 0.78rem 0.9rem; }
 .identity { display: flex; min-width: 0; align-items: center; gap: 0.65rem; }
 .avatar { display: grid; width: 2.45rem; height: 2.45rem; place-items: center; flex: 0 0 auto; border: 1px solid #c9daec; border-radius: 50%; background: var(--wa-blue-soft); color: var(--wa-blue); font-size: 0.78rem; font-weight: 750; }
 .identityText { min-width: 0; }
@@ -117,6 +117,7 @@
 .closeInteraction:hover { color: var(--wa-text); }
 .closeInteraction .icon { width: 0.95rem; height: 0.95rem; }
 .history, .interactionForm { min-width: 0; border: 1px solid var(--wa-border); border-radius: 0.65rem; background: var(--wa-surface); padding: 0.8rem; }
+.history { align-self: start; }
 .history h4, .interactionForm h4 { display: flex; align-items: center; gap: 0.42rem; margin: 0 0 0.65rem; font-size: 0.8rem; font-weight: 700; }
 .history h4 .icon, .interactionForm h4 .icon { width: 0.95rem; height: 0.95rem; color: var(--wa-blue); }
 .history ol { display: grid; max-height: 21rem; gap: 0.5rem; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
@@ -125,6 +126,7 @@
 .history li strong { font-weight: 650; }
 .history li p { margin: 0.1rem 0 0; color: var(--wa-muted); font-size: 0.72rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .historyEmpty, .formHint { color: var(--wa-muted); font-size: 0.7rem; line-height: 1.45; }
+.historyEmpty { display: flex; min-height: 3rem; align-items: center; gap: 0.55rem; margin: 0; border: 1px dashed var(--wa-border); border-radius: 0.5rem; background: var(--wa-raised); padding: 0.6rem; }
 .historyLink { display: inline-flex; gap: 0.3rem; margin-top: 0.55rem; color: var(--wa-blue); font-size: 0.72rem; font-weight: 650; }
 .historyLink:hover { text-decoration: underline; text-underline-offset: 2px; }
 .interactionForm { display: grid; align-content: start; gap: 0.65rem; }
@@ -186,6 +188,12 @@
   .contactRow { grid-template-areas: "identity contact business lead latest" "actions actions actions actions actions"; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, 1fr); column-gap: 1rem; }
   .latestActivity { grid-area: latest; }
   .actions { grid-area: actions; }
+}
+
+@media (min-width: 1440px) {
+  .contactRow { grid-template-areas: "identity contact business lead latest actions"; grid-template-columns: minmax(140px, 1.2fr) minmax(105px, 0.9fr) minmax(110px, 1fr) minmax(100px, 0.9fr) minmax(100px, 0.85fr) minmax(290px, 2fr); align-items: center; column-gap: 0.65rem; }
+  .actions { border-top: 0; padding-top: 0; gap: 0.3rem; }
+  .actionButton { min-height: 2.1rem; padding-inline: 0.5rem; font-size: 0.66rem; }
 }
 
 @media (max-width: 639px) {

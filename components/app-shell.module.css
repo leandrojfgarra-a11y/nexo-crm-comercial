@@ -8,6 +8,30 @@
 .topbar [class~="text-slate-800"] { color: #1e293b !important; }
 .topbar [class*="border-slate-"] { border-color: #d9e2ec !important; }
 
+.desktopSidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 20;
+  display: none;
+  width: 240px;
+  flex-direction: column;
+  background: var(--color-navy, #0f1d33);
+  color: #fff;
+  box-shadow: 0 4px 12px rgb(15 29 51 / .16);
+}
+
+.shellContent { min-height: 100vh; }
+.mobileMenuButton { display: grid; }
+.mobileMenuOverlay { display: block; }
+.navigationStatus { padding: .8rem .55rem; color: rgb(255 255 255 / .68); font-size: .75rem; line-height: 1.45; }
+
+@media (min-width: 1024px) {
+  .desktopSidebar { display: flex; }
+  .shellContent { padding-left: 240px; }
+  .mobileMenuButton,
+  .mobileMenuOverlay { display: none; }
+}
+
 :global(.dark-theme) .topbar {
   background-color: rgb(15 25 40 / .94);
   border-color: #29394f;
