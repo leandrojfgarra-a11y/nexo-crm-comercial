@@ -1,11 +1,19 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import { getGmailConnectState } from '@/lib/gmail/connect-state.mjs'
+import { createDebouncedTask, createLatestRequestGate, createPageLedger, getAvatarColor, getAvatarContact, getKnownPage, recordPageResponse, resetPageLedger } from '@/lib/gmail/message-list.mjs'
 import styles from './gmail-workspace.module.css'
 
-type Folder = 'inbox' | 'sent' | 'starred' | 'important'
-type GmailIconName = Folder | 'mail' | 'compose' | 'refresh' | 'signature' | 'disconnect' | 'search' | 'reply'
+type Folder = 'inbox' | 'sent' | 'starred' | 'important' | 'all' | 'spam'
+type SearchField = 'all' | 'from' | 'to' | 'subject' | 'attachments'
+type SearchPeriod = 'any' | '7d' | '30d' | '90d' | 'custom'
+type FolderCount = { value: number; kind: 'unread' | 'total'; estimated: boolean } | null
+type FolderCounts = Partial<Record<Folder, FolderCount>>
+type PageLedger = { pageSize: number; pageIndex: number; tokens: Array<string | null>; nextPageToken: string | null; totalEstimate: number | null }
+type MailQuery = { query: string; folder: Folder; field: SearchField; period: SearchPeriod; after: string; before: string; pageSize: number }
+type LoadOptions = MailQuery & { pageIndex: number; pageToken: string | null }
+type GmailIconName = Folder | 'mail' | 'compose' | 'refresh' | 'signature' | 'disconnect' | 'search' | 'reply' | 'clear'
 type MailSummary = { id: string; threadId: string; snippet: string; from: string; to: string; subject: string; date: string }
 type MailDetail = MailSummary & { body: string; rfcMessageId?: string; references?: string }
 const defaultSignature = 'Leandro Silva\nComercial | Analista de Vendas\nGarra Automação Comercial\nWhatsApp: +55 (32) 99847-8061\nE-mail: leandrojf.garra@gmail.com'
@@ -15,6 +23,8 @@ const folders: Array<{ id: Folder; label: string; icon: Folder }> = [
   { id: 'sent', label: 'Enviados', icon: 'sent' },
   { id: 'starred', label: 'Com estrela', icon: 'starred' },
   { id: 'important', label: 'Importantes', icon: 'important' },
+  { id: 'all', label: 'Todos os e-mails', icon: 'all' },
+  { id: 'spam', label: 'Spam', icon: 'spam' },
 ]
 
 const iconPaths: Record<GmailIconName, ReactNode> = {
@@ -23,11 +33,14 @@ const iconPaths: Record<GmailIconName, ReactNode> = {
   sent: <><path d="m21 3-7.5 18-3.5-7-7-3.5L21 3Z"/><path d="M10 14 21 3"/></>,
   starred: <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/>,
   important: <><path d="M6 4h12v16l-6-3-6 3V4Z"/><path d="M12 8v4M12 15h.01"/></>,
+  all: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h10M7 16h6"/></>,
+  spam: <><path d="M12 3 2.8 19h18.4L12 3Z"/><path d="M12 9v4M12 16h.01"/></>,
   compose: <><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/></>,
   refresh: <><path d="M20 7v5h-5"/><path d="M4.8 9A8 8 0 0 1 19 7l1 5M4 17v-5h5"/><path d="M19.2 15A8 8 0 0 1 5 17l-1-5"/></>,
   signature: <><path d="m4 16 9-9 4 4-9 9H4v-4Z"/><path d="m11 9 4 4M14 20h7"/></>,
   disconnect: <><path d="M10 17l5-5-5-5M15 12H3"/><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></>,
   search: <><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></>,
+  clear: <><path d="m6 6 12 12M18 6 6 18"/></>,
   reply: <><path d="m9 7-6 5 6 5"/><path d="M3 12h10a7 7 0 0 1 7 7v1"/></>,
 }
 
@@ -109,7 +122,14 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   const [openingMessage, setOpeningMessage] = useState(false)
   const [folder, setFolder] = useState<Folder>('inbox')
   const [search, setSearch] = useState('')
+  const [searchField, setSearchField] = useState<SearchField>('all')
+  const [searchPeriod, setSearchPeriod] = useState<SearchPeriod>('any')
+  const [customAfter, setCustomAfter] = useState('')
+  const [customBefore, setCustomBefore] = useState('')
+  const [folderCounts, setFolderCounts] = useState<FolderCounts>({})
+  const [pageLedger, setPageLedger] = useState<PageLedger>(() => createPageLedger(10))
   const [loading, setLoading] = useState(false)
+  const [countsLoading, setCountsLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [compose, setCompose] = useState(false)
@@ -127,30 +147,117 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   const [signatureEditor, setSignatureEditor] = useState(false)
   const [connectPending, setConnectPending] = useState(false)
   const [mobileReading, setMobileReading] = useState(false)
+  const [showNotice, setShowNotice] = useState(true)
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const logoInputRef = useRef<HTMLInputElement>(null)
+  const listRequestGate = useRef(createLatestRequestGate())
+  const listAbort = useRef<AbortController | null>(null)
+  const queryRef = useRef<MailQuery>({ query: '', folder: 'inbox', field: 'all', period: 'any', after: '', before: '', pageSize: 10 })
+  queryRef.current = { query: search, folder, field: searchField, period: searchPeriod, after: customAfter, before: customBefore, pageSize: pageLedger.pageSize }
 
   const connectState = getGmailConnectState({ email, configured, lookupState })
 
-  const loadMessages = useCallback(async (query = '', targetFolder: Folder = 'inbox') => {
-    await Promise.resolve()
+  const loadMessages = useCallback(async (options: LoadOptions) => {
+    const requestId = listRequestGate.current.begin()
+    listAbort.current?.abort()
+    const controller = new AbortController()
+    listAbort.current = controller
     setLoading(true); setError(''); setSelected(null); setMobileReading(false)
     try {
-      const params = new URLSearchParams({ q: query, folder: targetFolder })
-      const response = await fetch(`/api/gmail/messages?${params}`, { cache: 'no-store' })
-      const data = await response.json() as { ok?: boolean; error?: string; messages?: MailSummary[] }
+      const params = new URLSearchParams({ q: options.query, folder: options.folder, field: options.field, period: options.period, pageSize: String(options.pageSize) })
+      if (options.after) params.set('after', options.after)
+      if (options.before) params.set('before', options.before)
+      if (options.pageToken) params.set('pageToken', options.pageToken)
+      const response = await fetch(`/api/gmail/messages?${params}`, { cache: 'no-store', signal: controller.signal })
+      const data = await response.json() as { ok?: boolean; error?: string; messages?: MailSummary[]; nextPageToken?: string | null; totalEstimate?: number | null }
       if (!response.ok || !data.ok) throw new Error(data.error || 'Não foi possível carregar os e-mails.')
+      if (!listRequestGate.current.isCurrent(requestId)) return
       setMessages(data.messages ?? [])
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Falha ao carregar e-mails.') }
-    finally { setLoading(false) }
+      setPageLedger(current => recordPageResponse({ ...current, pageSize: options.pageSize }, options.pageIndex, { nextPageToken: data.nextPageToken, totalEstimate: data.totalEstimate }))
+    } catch (cause) {
+      if (controller.signal.aborted || !listRequestGate.current.isCurrent(requestId)) return
+      setError(cause instanceof Error ? cause.message : 'Falha ao carregar e-mails.')
+    } finally {
+      if (listRequestGate.current.isCurrent(requestId)) setLoading(false)
+    }
   }, [])
+
+  function firstPage(overrides: Partial<MailQuery> = {}) {
+    debouncedSearch.cancel()
+    const options: LoadOptions = { ...queryRef.current, ...overrides, pageIndex: 0, pageToken: null }
+    setPageLedger(createPageLedger(options.pageSize))
+    setSelected(null); setMobileReading(false)
+    void loadMessages(options)
+  }
+
+  const debouncedSearch = useMemo(() => createDebouncedTask((query: string) => firstPage({ query }), 500), [loadMessages])
 
   useEffect(() => {
     if (!email) return
-    let active = true
-    void Promise.resolve().then(() => { if (active) void loadMessages('', 'inbox') })
-    return () => { active = false }
+    void loadMessages({ query: '', folder: 'inbox', field: 'all', period: 'any', after: '', before: '', pageSize: 10, pageIndex: 0, pageToken: null })
   }, [email, loadMessages])
+
+  useEffect(() => {
+    if (!email || !search) return
+    debouncedSearch.schedule(search)
+    return () => debouncedSearch.cancel()
+  }, [email, search, debouncedSearch])
+
+  useEffect(() => () => {
+    listAbort.current?.abort()
+    listRequestGate.current.invalidate()
+    debouncedSearch.dispose()
+  }, [debouncedSearch])
+
+  useEffect(() => {
+    if (!email) return
+    const controller = new AbortController()
+    let active = true
+    setCountsLoading(true)
+    void fetch('/api/gmail/messages?counts=1', { cache: 'no-store', signal: controller.signal })
+      .then(response => response.json())
+      .then(data => { if (active && data.ok && data.counts) setFolderCounts(data.counts as FolderCounts) })
+      .catch(() => { /* unavailable counts stay hidden */ })
+      .finally(() => { if (active) setCountsLoading(false) })
+    return () => { active = false; controller.abort() }
+  }, [email])
+
+  useEffect(() => {
+    if (!success) return
+    const timer = window.setTimeout(() => setSuccess(''), 4500)
+    return () => window.clearTimeout(timer)
+  }, [success])
+
+  useEffect(() => {
+    setShowNotice(true)
+    if (notice !== 'connected') return
+    const timer = window.setTimeout(() => setShowNotice(false), 5000)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  function goToPage(pageIndex: number) {
+    const target = getKnownPage(pageLedger, pageIndex)
+    if (!target) return
+    setPageLedger(target.ledger)
+    setSelected(null); setMobileReading(false)
+    void loadMessages({ ...queryRef.current, pageIndex, pageToken: target.pageToken })
+  }
+
+  function nextPage() {
+    if (!pageLedger.nextPageToken) return
+    const nextIndex = pageLedger.pageIndex + 1
+    const pageToken = pageLedger.nextPageToken
+    setPageLedger(current => ({ ...current, pageIndex: nextIndex, tokens: [...current.tokens.slice(0, nextIndex), pageToken] }))
+    setSelected(null); setMobileReading(false)
+    void loadMessages({ ...queryRef.current, pageIndex: nextIndex, pageToken })
+  }
+
+  function countLabel(item: Folder) {
+    const count = folderCounts[item]
+    if (!count || !Number.isFinite(count.value)) return null
+    const description = count.kind === 'unread' ? `${count.value} não lidas` : `${count.estimated ? 'Total estimado' : 'Total'}: ${count.value}`
+    return <span className={styles.folderCount} title={description} aria-label={description}>{count.value.toLocaleString('pt-BR')}{count.estimated ? '~' : ''}</span>
+  }
 
   async function openMessage(id: string) {
     setError(''); setSelected(null)
@@ -174,7 +281,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
       const data = await response.json() as { ok?: boolean; error?: string; message?: string }
       if (!response.ok || !data.ok) throw new Error(data.error || 'Não foi possível enviar o e-mail.')
       setSuccess(data.message || 'E-mail enviado.'); setCompose(false); setReplyDraft(null); setReplyQuote(''); setBody(''); formElement.reset()
-      if (folder === 'sent') void loadMessages(search, 'sent')
+      if (folder === 'sent') firstPage({ folder: 'sent' })
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Falha ao enviar e-mail.') }
     finally { setSending(false) }
   }
@@ -278,7 +385,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
 
   return (
     <div className={`gmail-workspace ${styles.workspace}`}>
-      {noticeText[notice] && <p role="status" className={`msg-base ${styles.compactNotice} ${notice === 'connected' ? 'msg-success' : 'msg-warning'}`}>{noticeText[notice]}</p>}
+      {showNotice && noticeText[notice] && <p role="status" className={`msg-base ${styles.compactNotice} ${notice === 'connected' ? 'msg-success' : 'msg-warning'}`}>{noticeText[notice]}</p>}
       {!configured && <p role="alert" className="msg-base msg-warning">Configure as credenciais OAuth e a chave de criptografia do Gmail no servidor antes de conectar uma conta.</p>}
       {lookupState === 'schema-unavailable' && <p role="alert" className="msg-base msg-warning">A estrutura Gmail não foi encontrada ou está incompleta. Confirme a migration já aprovada antes de qualquer alteração no banco.</p>}
       {lookupState === 'lookup-failed' && <p role="alert" className="msg-base msg-danger">Não foi possível verificar a conexão Gmail da empresa atual. A conexão foi bloqueada por segurança; atualize a página ou solicite suporte.</p>}
@@ -320,7 +427,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
               </div>
             </div>
             <div className={styles.accountActions}>
-              <button type="button" onClick={() => void loadMessages(search, folder)} disabled={loading} aria-busy={loading} className={`${styles.secondaryButton} ${styles.refreshButton}`}>
+              <button type="button" onClick={() => { firstPage(); void fetch('/api/gmail/messages?counts=1', { cache: 'no-store' }).then(response => response.json()).then(data => { if (data.ok) setFolderCounts(data.counts ?? {}) }).catch(() => {}) }} disabled={loading} aria-busy={loading} className={`${styles.secondaryButton} ${styles.refreshButton}`}>
                 <GmailIcon name="refresh" className={`${styles.icon} ${loading ? styles.spin : ''}`} />{loading ? 'Atualizando…' : 'Atualizar'}
               </button>
               <button type="button" onClick={() => compose ? (setCompose(false), setReplyDraft(null), setBody('')) : startCompose()} className={`${styles.primaryButton} ${styles.composeButton}`}>
@@ -408,34 +515,62 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
             <aside className={styles.folderSidebar}>
               <p className={styles.folderHeading}>Pastas</p>
               <nav className={styles.folderNav} aria-label="Pastas e marcadores do Gmail">
-                {folders.map(item => <button type="button" aria-current={folder === item.id ? 'page' : undefined} key={item.id} onClick={() => { setFolder(item.id); setSelected(null); setMobileReading(false); void loadMessages(search, item.id) }} className={`${styles.folderTab} ${folder === item.id ? styles.folderTabActive : ''}`}><GmailIcon name={item.icon} className={styles.folderIcon} /><span>{item.label}</span></button>)}
+                {folders.map(item => <button type="button" aria-current={folder === item.id ? 'page' : undefined} key={item.id} onClick={() => { setFolder(item.id); firstPage({ folder: item.id }) }} className={`${styles.folderTab} ${folder === item.id ? styles.folderTabActive : ''}`}><GmailIcon name={item.icon} className={styles.folderIcon} /><span className={styles.folderLabel}>{item.label}</span>{countLabel(item.id)}</button>)}
               </nav>
             </aside>
             <div className={styles.mailContent}>
               <div className={styles.mailToolbar}>
-                <form className={styles.searchForm} onSubmit={event => { event.preventDefault(); setSelected(null); setMobileReading(false); void loadMessages(search, folder) }}>
-                  <label className={styles.searchLabel}><span className={styles.srOnly}>Pesquisar em {activeFolder.toLowerCase()}</span>
-                    <span className={styles.searchInputWrap}><GmailIcon name="search" className={`${styles.icon} ${styles.searchIcon}`} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder={`Pesquisar em ${activeFolder.toLowerCase()}`} className={styles.searchInput} /></span>
-                  </label>
-                  <button type="submit" disabled={loading} className={`${styles.secondaryButton} ${styles.refreshButton}`}>Buscar</button>
+                <form className={styles.searchForm} onSubmit={event => { event.preventDefault(); firstPage({ query: search }) }}>
+                  <div className={styles.searchRow}>
+                    <label className={styles.searchLabel}><span className={styles.srOnly}>Pesquisar em {activeFolder.toLowerCase()}</span>
+                      <span className={styles.searchInputWrap}><GmailIcon name="search" className={`${styles.icon} ${styles.searchIcon}`} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder={`Pesquisar em ${activeFolder.toLowerCase()}`} className={styles.searchInput} /></span>
+                    </label>
+                    {search && <button type="button" className={styles.clearSearch} aria-label="Limpar pesquisa" title="Limpar pesquisa" onClick={() => { setSearch(''); firstPage({ query: '' }) }}><GmailIcon name="clear" className={styles.icon} /></button>}
+                    <button type="submit" disabled={loading} className={`${styles.secondaryButton} ${styles.refreshButton}`}>Buscar</button>
+                    <span role="status" aria-live="polite" className={styles.loadingHint}>{loading ? <><GmailIcon name="refresh" className={`${styles.icon} ${styles.spin}`} /> Consultando</> : countsLoading ? 'Atualizando pastas' : ''}</span>
+                  </div>
+                  <div className={styles.searchFilters} aria-label="Filtros da pesquisa">
+                    <label className={styles.compactFilter}>Em <select value={searchField} onChange={event => { const value = event.target.value as SearchField; setSearchField(value); firstPage({ field: value }) }}>
+                      <option value="all">Todos</option><option value="from">Remetente</option><option value="to">Destinatário</option><option value="subject">Assunto</option><option value="attachments">Com anexos</option>
+                    </select></label>
+                    <label className={styles.compactFilter}>Período <select value={searchPeriod} onChange={event => { const value = event.target.value as SearchPeriod; setSearchPeriod(value); if (value !== 'custom') firstPage({ period: value }) }}>
+                      <option value="any">Qualquer data</option><option value="7d">Últimos 7 dias</option><option value="30d">Últimos 30 dias</option><option value="90d">Últimos 90 dias</option><option value="custom">Personalizado</option>
+                    </select></label>
+                    {searchPeriod === 'custom' && <div className={styles.customDateFilter}><label>De <input type="date" value={customAfter} onChange={event => setCustomAfter(event.target.value)} /></label><label>Até <input type="date" value={customBefore} onChange={event => setCustomBefore(event.target.value)} /></label><button type="button" disabled={!customAfter || !customBefore || loading} className={`${styles.secondaryButton} ${styles.refreshButton}`} onClick={() => firstPage({ period: 'custom', after: customAfter, before: customBefore })}>Aplicar</button></div>}
+                  </div>
                 </form>
-                <p className={styles.activeFolderLabel}>{activeFolder}</p>
               </div>
               <div className={`${styles.mailLayout} ${mobileReading ? styles.mobileReading : ''}`} aria-busy={loading || openingMessage}>
                 <div className={styles.messageList} aria-label="Mensagens">
-                  {loading && !messages.length ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Carregando mensagens…</p></div> : !messages.length ? <div className={styles.emptyState}><span className={styles.emptyIcon}><GmailIcon name="mail" className={styles.icon} /></span><p className={styles.emptyTitle}>Nenhuma mensagem encontrada</p><p className={styles.emptyText}>Tente outra busca ou atualize {activeFolder.toLowerCase()}.</p></div> : messages.map(message => <button type="button" key={message.id} onClick={() => void openMessage(message.id)} aria-pressed={selected?.id === message.id} className={`${styles.messageRow} ${selected?.id === message.id ? styles.messageRowSelected : ''}`}>
-                    <span className={styles.senderAvatar} aria-hidden="true">{senderInitials(message.from)}</span>
-                    <span className={styles.messageContent}><span className={styles.messageSenderLine}><span className={styles.messageSender} title={message.from}>{senderName(message.from)}</span><span className={styles.messageDate}>{dateCompact(message.date)}</span></span>
-                      <span className={styles.messageSubject} title={message.subject}>{message.subject || '(Sem assunto)'}</span>
-                      <span className={styles.messageSnippet}>{message.snippet}</span></span>
-                  </button>)}
+                  <div className={styles.messageRows}>
+                    {!messages.length ? <div className={styles.emptyState}>{loading ? <span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span> : <span className={styles.emptyIcon}><GmailIcon name="mail" className={styles.icon} /></span>}<p className={styles.emptyTitle}>{loading ? 'Carregando mensagens…' : 'Nenhuma mensagem encontrada'}</p><p className={styles.emptyText}>{loading ? 'Consultando a pesquisa no Gmail.' : `Tente outra busca ou atualize ${activeFolder.toLowerCase()}.`}</p></div> : messages.map(message => {
+                      const contact = folder === 'sent' ? message.to : message.from
+                      const avatarClass = styles[`avatar${getAvatarColor(getAvatarContact(message, folder))}`]
+                      return <button type="button" key={message.id} onClick={() => void openMessage(message.id)} aria-pressed={selected?.id === message.id} className={`${styles.messageRow} ${selected?.id === message.id ? styles.messageRowSelected : ''}`}>
+                        <span className={`${styles.senderAvatar} ${avatarClass}`} aria-hidden="true">{senderInitials(contact)}</span>
+                        <span className={styles.messageContent}><span className={styles.messageSenderLine}><span className={styles.messageSender} title={contact}>{senderName(contact)}</span><span className={styles.messageDate}>{dateCompact(message.date)}</span></span>
+                          <span className={styles.messageSubject} title={message.subject}>{message.subject || '(Sem assunto)'}</span>
+                          <span className={styles.messageSnippet}>{message.snippet}</span></span>
+                      </button>
+                    })}
+                  </div>
+                  <footer className={styles.pageFooter}>
+                    <span className={styles.pageRange}>{messages.length ? `${(pageLedger.pageIndex * pageLedger.pageSize) + 1}–${(pageLedger.pageIndex * pageLedger.pageSize) + messages.length}` : '0'}{pageLedger.totalEstimate !== null && ` de ~${pageLedger.totalEstimate}`}</span>
+                    <label className={styles.pageSize}>Por página <select value={pageLedger.pageSize} onChange={event => { const size = Number(event.target.value); setPageLedger(createPageLedger(size)); firstPage({ pageSize: size }) }}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option></select></label>
+                    <div className={styles.pageControls} aria-label="Paginação das mensagens">
+                      <button type="button" aria-label="Primeira página" title="Primeira página" disabled={pageLedger.pageIndex === 0 || loading} onClick={() => goToPage(0)}>«</button>
+                      <button type="button" aria-label="Página anterior" title="Página anterior" disabled={pageLedger.pageIndex === 0 || loading} onClick={() => goToPage(pageLedger.pageIndex - 1)}>‹</button>
+                      {pageLedger.tokens.map((_, index) => <button type="button" key={index} aria-current={pageLedger.pageIndex === index ? 'page' : undefined} disabled={loading} onClick={() => goToPage(index)}>{index + 1}</button>)}
+                      <button type="button" aria-label="Próxima página" title="Próxima página" disabled={!pageLedger.nextPageToken || loading} onClick={nextPage}>›</button>
+                    </div>
+                  </footer>
                 </div>
                 <article className={styles.readingPane} aria-live="polite">
                   {selected ? <div className={styles.messageReader}>
                     <header className={styles.readingHeader}>
                       <button type="button" className={styles.backToList} onClick={() => setMobileReading(false)}>← Voltar à lista</button>
                       <div className={styles.readingTitleLine}><h2 className={styles.readingSubject}>{selected.subject || '(Sem assunto)'}</h2><button type="button" onClick={startReply} className={`${styles.secondaryButton} ${styles.replyButton}`}><GmailIcon name="reply" className={styles.icon} />Responder</button></div>
-                      <div className={styles.messageMeta}><div className={styles.readerSenderAvatar} aria-hidden="true">{senderInitials(selected.from)}</div><div className={styles.readerDetails}><p className={styles.readerSender}>{senderName(selected.from)}</p><p><strong>De:</strong> {selected.from}</p><p><strong>Para:</strong> {selected.to}</p></div><time className={styles.readerDate} dateTime={selected.date}>{dateLabel(selected.date)}</time></div>
+                      <div className={styles.messageMeta}><div className={`${styles.readerSenderAvatar} ${styles[`avatar${getAvatarColor(getAvatarContact(selected, folder))}`]}`} aria-hidden="true">{senderInitials(folder === 'sent' ? selected.to : selected.from)}</div><div className={styles.readerDetails}><p className={styles.readerSender}>{senderName(folder === 'sent' ? selected.to : selected.from)}</p><p><strong>De:</strong> {selected.from}</p><p><strong>Para:</strong> {selected.to}</p></div><time className={styles.readerDate} dateTime={selected.date}>{dateLabel(selected.date)}</time></div>
                     </header>
                     {openingMessage ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Abrindo mensagem…</p></div> : <pre className={styles.messageBody}>{selected.body || '(A mensagem não contém texto simples exibível.)'}</pre>}
                   </div> : openingMessage ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Abrindo mensagem…</p></div> : <div className={styles.emptyState}><span className={styles.emptyIcon}><GmailIcon name="mail" className={styles.icon} /></span><p className={styles.emptyTitle}>Selecione um e-mail</p><p className={styles.emptyText}>O conteúdo da mensagem aparecerá aqui.</p></div>}

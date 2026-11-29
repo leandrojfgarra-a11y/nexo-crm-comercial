@@ -27,7 +27,7 @@ test('existing Gmail actions and OAuth/API routes remain wired', async () => {
   for (const endpoint of ['/api/gmail/connect','/api/gmail/messages?','/api/gmail/messages/${encodeURIComponent(id)}','/api/gmail/send','/api/gmail/disconnect']) {
     assert.ok(component.includes(endpoint), `missing existing Gmail route ${endpoint}`)
   }
-  assert.match(component, /onClick=\{\(\) => void loadMessages\(search, folder\)\}/)
+  assert.match(component, /firstPage\(\); void fetch\('\/api\/gmail\/messages\?counts=1'/)
   assert.match(component, /startReply/)
   assert.match(component, /onSubmit=\{send\}/)
   assert.match(component, /if \(!window\.confirm\(`Desconectar \$\{email\}/)
@@ -61,12 +61,15 @@ test('Gmail module styles use theme tokens, accessible focus and reduced-motion 
   assert.match(css, /overflow-x: auto/)
 })
 
-test('API only exposes the current message metadata; unread and attachment UI is not invented', async () => {
+test('message APIs expose list metadata and real label counts while message bodies remain separate', async () => {
   const listApi = await read('app/api/gmail/messages/route.ts')
   const detailApi = await read('app/api/gmail/messages/[id]/route.ts')
-  assert.match(listApi, /from: getHeader/)
-  assert.match(listApi, /subject: getHeader/)
-  assert.doesNotMatch(listApi, /unread|labelIds|attachment/i)
+  const listHelper = await read('lib/gmail/message-list.mjs')
+  assert.match(listApi, /createGmailMessagesHandler/)
+  assert.match(listHelper, /from: getHeader\(message\.payload\?\.headers, 'From'\)/)
+  assert.match(listHelper, /subject: getHeader\(message\.payload\?\.headers, 'Subject'\)/)
+  assert.match(listHelper, /\['inbox', 'INBOX', 'unread'\]/)
+  assert.doesNotMatch(listHelper, /console\.(log|info|warn|error)/)
   assert.match(detailApi, /body: extractPlainText/)
 })
 
@@ -122,11 +125,15 @@ test('signature save persists before notifying subscribers and drafts do not ove
   assert.match(component, /catch \{ setError\('N[aã]o foi poss[ií]vel salvar a assinatura neste navegador[\s\S]*?return \}/)
 })
 
-test('first Gmail load is deferred and guarded while manual folder, search, and refresh remain available', async () => {
+test('initial Gmail load, debounced server search, and manual controls remain available', async () => {
   const component = await read('components/gmail-workspace.tsx')
-  assert.match(component, /await Promise\.resolve\(\)[\s\S]*?fetch\(`\/api\/gmail\/messages\?/)
-  assert.match(component, /let active = true[\s\S]*?Promise\.resolve\(\)\.then\(\(\) => \{ if \(active\) void loadMessages\('', 'inbox'\) \}\)[\s\S]*?return \(\) => \{ active = false \}/)
-  assert.match(component, /onClick=\{\(\) => \{ setFolder\(item\.id\); setSelected\(null\); setMobileReading\(false\); void loadMessages\(search, item\.id\) \}\}/)
-  assert.match(component, /onSubmit=\{event => \{ event\.preventDefault\(\); setSelected\(null\); setMobileReading\(false\); void loadMessages\(search, folder\) \}\}/)
-  assert.match(component, /onClick=\{\(\) => void loadMessages\(search, folder\)\}/)
+  const helper = await read('lib/gmail/message-list.mjs')
+  assert.match(component, /loadMessages\(\{ query: '', folder: 'inbox', field: 'all'.*pageSize: 10/)
+  assert.match(component, /createDebouncedTask\(\(query: string\) => firstPage\(\{ query \}\), 500\)/)
+  assert.match(component, /signal: controller\.signal/)
+  assert.match(component, /setFolder\(item\.id\); firstPage\(\{ folder: item\.id \}\)/)
+  assert.match(component, /onSubmit=\{event => \{ event\.preventDefault\(\); firstPage\(\{ query: search \}\) \}\}/)
+  assert.match(component, /aria-label="Limpar pesquisa"/)
+  assert.match(helper, /createLatestRequestGate/)
+  assert.match(component, /nextPageToken: data\.nextPageToken/)
 })

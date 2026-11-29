@@ -575,3 +575,73 @@
   .folderTab,
   .messageRow { transition: none; }
 }
+
+/* Search controls, count badges, real Gmail pagination, and stable contact colors. */
+.folderTab { display: flex; min-width: 0; }
+.folderLabel { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folderCount { flex: 0 0 auto; border-radius: 999px; background: var(--surface); padding: 0.12rem 0.38rem; color: var(--text-muted); font-size: 0.65rem; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.folderTabActive .folderCount { background: var(--surface); color: var(--info-text); }
+.searchForm { display: grid; min-width: 0; gap: 0.4rem; }
+.searchRow { display: flex; min-width: 0; align-items: center; gap: 0.4rem; }
+.searchLabel { min-width: 8rem; }
+.searchFilters { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.65rem; }
+.compactFilter,
+.pageSize { display: inline-flex; align-items: center; gap: 0.3rem; color: var(--text-muted); font-size: 0.68rem; white-space: nowrap; }
+.compactFilter select,
+.customDateFilter input,
+.pageSize select { min-height: 1.8rem; max-width: 11rem; border: 1px solid var(--border); border-radius: 0.4rem; background: var(--surface-raised); padding: 0.2rem 0.45rem; color: var(--text); font: inherit; font-size: 0.7rem; }
+.customDateFilter { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.customDateFilter label { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--text-muted); font-size: 0.68rem; }
+.customDateFilter input { max-width: 9rem; }
+.clearSearch { display: inline-grid; width: 2rem; height: 2rem; flex: 0 0 auto; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--text-muted); cursor: pointer; }
+.clearSearch:hover { background: var(--surface-hover); color: var(--text); }
+.clearSearch:focus-visible,
+.pageControls button:focus-visible,
+.compactFilter select:focus-visible,
+.customDateFilter input:focus-visible,
+.pageSize select:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.loadingHint { display: inline-flex; min-width: 5.2rem; align-items: center; gap: 0.25rem; color: var(--text-muted); font-size: 0.67rem; white-space: nowrap; }
+.loadingHint:empty { min-width: 0; }
+.messageList { display: grid; grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; }
+.messageRows { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-color: var(--border-strong, var(--border)) transparent; scrollbar-width: thin; }
+.messageRows::-webkit-scrollbar,
+.readingPane::-webkit-scrollbar,
+.folderNav::-webkit-scrollbar { width: 0.55rem; height: 0.45rem; }
+.messageRows::-webkit-scrollbar-track,
+.readingPane::-webkit-scrollbar-track { background: transparent; }
+.messageRows::-webkit-scrollbar-thumb,
+.readingPane::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: var(--border-strong, var(--border)); background-clip: padding-box; }
+.pageFooter { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.35rem; border-top: 1px solid var(--border); background: var(--surface-raised); padding: 0.42rem 0.55rem; }
+.pageRange { color: var(--text-muted); font-size: 0.66rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pageControls { display: inline-flex; max-width: 100%; align-items: center; gap: 0.15rem; overflow-x: auto; scrollbar-width: thin; }
+.pageControls button { display: inline-grid; min-width: 1.75rem; height: 1.75rem; flex: 0 0 auto; place-items: center; border: 1px solid transparent; border-radius: 0.35rem; background: transparent; color: var(--text-muted); font: inherit; font-size: 0.7rem; cursor: pointer; }
+.pageControls button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.pageControls button[aria-current="page"] { border-color: rgb(37 99 235 / 20%); background: var(--info-bg); color: var(--info-text); font-weight: 750; }
+.pageControls button:disabled { cursor: not-allowed; opacity: 0.4; }
+.avatarBlue { background: #dbeafe; color: #1d4ed8; }
+.avatarPurple { background: #f3e8ff; color: #7e22ce; }
+.avatarGreen { background: #dcfce7; color: #15803d; }
+.avatarOrange { background: #fef3c7; color: #b45309; }
+.avatarPink { background: #fce7f3; color: #be185d; }
+.avatarCyan { background: #cffafe; color: #0e7490; }
+.avatarWine { background: #fee2e2; color: #9f1239; }
+.avatarIndigo { background: #e0e7ff; color: #4338ca; }
+:global(.dark-theme) .avatarBlue { background: #193451; color: #93c5fd; }
+:global(.dark-theme) .avatarPurple { background: #3b2b52; color: #d8b4fe; }
+:global(.dark-theme) .avatarGreen { background: #163c32; color: #86efac; }
+:global(.dark-theme) .avatarOrange { background: #3d3220; color: #fbbf24; }
+:global(.dark-theme) .avatarPink { background: #482337; color: #f9a8d4; }
+:global(.dark-theme) .avatarCyan { background: #16404b; color: #67e8f9; }
+:global(.dark-theme) .avatarWine { background: #48242f; color: #fda4af; }
+:global(.dark-theme) .avatarIndigo { background: #2b315a; color: #a5b4fc; }
+
+@media (max-width: 700px) {
+  .mailToolbar { align-items: stretch; }
+  .searchRow { flex-wrap: wrap; }
+  .searchLabel { flex: 1 1 calc(100% - 3rem); }
+  .loadingHint { min-width: auto; }
+  .pageFooter { justify-content: center; }
+  .pageRange { flex: 1 1 100%; text-align: center; }
+  .pageSize { margin-right: auto; }
+  .customDateFilter { width: 100%; }
+}
