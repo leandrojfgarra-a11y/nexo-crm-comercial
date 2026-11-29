@@ -15,6 +15,9 @@ test('compact actions define the approved palette in light and dark themes', asy
     assert.match(css, new RegExp(`\\.actions \\.${action}`))
     assert.match(css, new RegExp(`:global\\(\\.dark-theme\\) \\.actions \\.${action}`))
   }
+  assert.match(css, /\.actions \.customerTableViewAction\s*\{[^}]*background-color: #F3E8FF;[^}]*color: #7E22CE;/)
+  assert.match(css, /:global\(\.dark-theme\) \.actions \.customerTableViewAction\s*\{[^}]*background-color: #3B2B52;[^}]*color: #D8B4FE;/)
+  assert.match(css, /customerTableViewAction:hover/)
   assert.match(css, /min-height:\s*29px/)
   assert.match(css, /font-size:\s*12px/)
   assert.match(css, /gap:\s*5px/)
@@ -37,6 +40,7 @@ test('customer action links retain their destinations and WhatsApp behavior', as
   assert.match(page, /actionStyles\.viewAction/)
   assert.match(page, /actionStyles\.editAction/)
   assert.match(page, /actionStyles\.whatsAppAction/)
+  assert.match(page, /actionStyles\.customerTableViewAction/)
   assert.match(page, /SelectCustomerRow customerId=\{customer\.id\}/)
 })
 

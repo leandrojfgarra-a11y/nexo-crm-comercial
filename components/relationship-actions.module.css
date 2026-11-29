@@ -59,6 +59,17 @@
   background-color: #CBD5E1;
 }
 
+.actions .customerTableViewAction {
+  border-color: rgb(126 34 206 / 22%);
+  background-color: #F3E8FF;
+  color: #7E22CE;
+}
+
+.actions .customerTableViewAction:hover {
+  border-color: rgb(126 34 206 / 38%);
+  background-color: #E9D5FF;
+}
+
 .actions .editAction {
   border-color: rgb(29 78 216 / 22%);
   background-color: #DBEAFE;
@@ -112,6 +123,17 @@
 :global(.dark-theme) .actions .viewAction:hover {
   border-color: rgb(203 213 225 / 38%);
   background-color: #33465D;
+}
+
+:global(.dark-theme) .actions .customerTableViewAction {
+  border-color: rgb(216 180 254 / 24%);
+  background-color: #3B2B52;
+  color: #D8B4FE;
+}
+
+:global(.dark-theme) .actions .customerTableViewAction:hover {
+  border-color: rgb(216 180 254 / 42%);
+  background-color: #4A3568;
 }
 
 :global(.dark-theme) .actions .editAction {

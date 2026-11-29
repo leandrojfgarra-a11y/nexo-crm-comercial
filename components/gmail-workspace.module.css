@@ -1,0 +1,384 @@
+.workspace {
+  display: grid;
+  gap: 1rem;
+  color: var(--text);
+}
+
+.connectPanel,
+.accountHeader,
+.signaturePanel,
+.composePanel,
+.mailPanel {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(15 35 60 / 5%);
+}
+
+.connectPanel {
+  display: grid;
+  justify-items: start;
+  gap: 1rem;
+  padding: clamp(1.25rem, 3vw, 2rem);
+}
+
+.connectIcon,
+.accountIcon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--primary);
+  background: var(--info-bg);
+}
+
+.connectIcon {
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 1px solid var(--info-border);
+  border-radius: 0.85rem;
+}
+
+.icon {
+  width: 1rem;
+  height: 1rem;
+  flex: 0 0 1rem;
+}
+
+.connectCopy {
+  display: grid;
+  gap: 0.4rem;
+  max-width: 48rem;
+}
+
+.connectTitle,
+.sectionTitle {
+  margin: 0;
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.connectText,
+.sectionHint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+
+.accountHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.125rem;
+  border-top: 3px solid var(--primary);
+}
+
+.accountIdentity {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.accountIcon {
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 50%;
+  font-weight: 800;
+}
+
+.accountText {
+  display: grid;
+  min-width: 0;
+  gap: 0.15rem;
+}
+
+.eyebrow {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.accountEmail {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 0.95rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accountNote {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.accountActions,
+.buttonGroup,
+.composeActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.iconButton,
+.primaryButton,
+.secondaryButton,
+.dangerButton {
+  display: inline-flex;
+  min-height: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  border: 1px solid transparent;
+  border-radius: 0.6rem;
+  padding: 0.45rem 0.75rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, opacity 130ms ease;
+}
+
+.iconButton,
+.secondaryButton {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.iconButton:hover:not(:disabled),
+.secondaryButton:hover:not(:disabled) {
+  border-color: var(--input-border-hover);
+  background: var(--surface-hover);
+}
+
+.primaryButton {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+}
+
+:global(.dark-theme) .primaryButton { color: #071321; }
+
+.primaryButton:hover:not(:disabled) { background: var(--primary-hover); }
+
+.dangerButton {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.dangerButton:hover:not(:disabled) { filter: brightness(0.97); }
+
+.iconButton:focus-visible,
+.primaryButton:focus-visible,
+.secondaryButton:focus-visible,
+.dangerButton:focus-visible,
+.folderTab:focus-visible,
+.messageRow:focus-visible,
+.searchInput:focus-visible,
+.field:focus-visible,
+.bodyField:focus-visible,
+.toolButton:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.iconButton:disabled,
+.primaryButton:disabled,
+.secondaryButton:disabled,
+.dangerButton:disabled,
+.toolButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.spin { animation: spin 1s linear infinite; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.signaturePanel,
+.composePanel { padding: 1.125rem; }
+
+.sectionHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.sectionHeaderCopy { display: grid; gap: 0.3rem; }
+
+.signatureGrid,
+.fieldGrid {
+  display: grid;
+  gap: 1rem;
+}
+
+.signatureGrid { grid-template-columns: minmax(0, 1fr) minmax(14rem, 0.8fr); }
+.fieldGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.fieldLabel {
+  display: grid;
+  min-width: 0;
+  gap: 0.4rem;
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+
+.field,
+.bodyField,
+.searchInput {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--input-border);
+  border-radius: 0.65rem;
+  background: var(--input-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+.field,
+.searchInput { min-height: 2.65rem; padding: 0.6rem 0.75rem; }
+.bodyField { min-height: 15rem; padding: 0.9rem 1rem; line-height: 1.7; resize: vertical; }
+.field::placeholder,.searchInput::placeholder,.bodyField::placeholder { color: var(--text-muted); opacity: 0.8; }
+
+.signatureLogoControls { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.signaturePreview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface-raised);
+  padding: 0.85rem;
+  color: var(--text);
+}
+.signaturePreviewName { color: var(--text); font-size: 0.95rem; font-weight: 750; }
+.signaturePreviewMeta { color: var(--text-muted); font-size: 0.8rem; }
+.signaturePreviewCompany { color: var(--primary); font-size: 0.72rem; font-weight: 750; letter-spacing: 0.06em; text-transform: uppercase; }
+.signaturePreviewContacts { display: grid; gap: 0.25rem; margin-top: 0.5rem; color: var(--text-muted); font-size: 0.75rem; }
+.signatureWhatsAppIcon { color: var(--success-text); font-weight: 750; }
+.signatureEmailIcon { color: var(--info-text); font-weight: 750; }
+.signatureContactMarker { color: var(--text-muted); }
+.signatureAutoPreview { border-top: 1px solid var(--border); background: var(--surface-raised); padding: 1rem; }
+
+.signatureFooter,
+.composeFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.counter,
+.helperText { color: var(--text-muted); font-size: 0.75rem; }
+
+.composeHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: -1.125rem -1.125rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-raised);
+  padding: 1rem 1.125rem;
+}
+
+.composeHeaderCopy { display: grid; gap: 0.2rem; }
+.recipientPill { max-width: 100%; overflow-wrap: anywhere; color: var(--text-muted); font-size: 0.75rem; }
+.composeForm { display: grid; gap: 1rem; }
+.editor { overflow: hidden; border: 1px solid var(--border); border-radius: 0.8rem; }
+.editorTools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; border-bottom: 1px solid var(--border); background: var(--surface-raised); padding: 0.5rem; }
+.toolButton { min-height: 2rem; border: 1px solid transparent; border-radius: 0.5rem; background: transparent; padding: 0.35rem 0.55rem; color: var(--text-muted); font: inherit; font-size: 0.75rem; font-weight: 650; cursor: pointer; }
+.toolButton:hover:not(:disabled) { border-color: var(--border); background: var(--surface); color: var(--primary); }
+
+.mailPanel { display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
+.folderNav { display: flex; gap: 0.35rem; overflow-x: auto; border-bottom: 1px solid var(--border); padding: 0.6rem 0.75rem 0; scrollbar-width: thin; }
+.folderTab { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 0.45rem; min-height: 2.45rem; border: 1px solid transparent; border-bottom: 2px solid transparent; border-radius: 0.55rem 0.55rem 0 0; background: transparent; padding: 0.5rem 0.75rem; color: var(--text-muted); font: inherit; font-size: 0.8rem; font-weight: 650; cursor: pointer; transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease; }
+.folderTab:hover { background: var(--surface-hover); color: var(--text); }
+.folderTabActive { border-bottom-color: var(--primary); background: var(--info-bg); color: var(--info-text); }
+.folderIcon { width: 0.95rem; height: 0.95rem; }
+
+.mailToolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; border-bottom: 1px solid var(--border); background: var(--surface-raised); padding: 0.85rem; }
+.searchForm { display: flex; min-width: min(100%, 18rem); flex: 1; align-items: flex-end; gap: 0.5rem; }
+.searchLabel { display: grid; min-width: 0; flex: 1; gap: 0.35rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 650; }
+.searchInputWrap { position: relative; display: flex; align-items: center; }
+.searchInput { padding-left: 2.3rem; }
+.searchIcon { position: absolute; left: 0.7rem; color: var(--text-muted); pointer-events: none; }
+.messageCount { margin: 0 0 0.15rem auto; color: var(--text-muted); font-size: 0.75rem; white-space: nowrap; }
+
+.mailLayout { display: grid; min-height: 31rem; grid-template-columns: minmax(17rem, 0.78fr) minmax(0, 1.45fr); }
+.messageList { min-width: 0; max-height: 44rem; overflow: auto; border-right: 1px solid var(--border); }
+.messageRow { display: grid; width: 100%; gap: 0.35rem; border: 0; border-bottom: 1px solid var(--border); background: transparent; padding: 0.85rem 1rem; color: var(--text); text-align: left; cursor: pointer; transition: background-color 130ms ease, box-shadow 130ms ease; }
+.messageRow:hover { background: var(--surface-hover); }
+.messageRowSelected { background: var(--info-bg); box-shadow: inset 3px 0 var(--primary); }
+.messageSenderLine { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 0.65rem; }
+.messageSender { overflow: hidden; color: var(--text); font-size: 0.8125rem; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.messageDate { flex: 0 0 auto; color: var(--text-muted); font-size: 0.68rem; }
+.messageSubject { overflow: hidden; color: var(--text); font-size: 0.8rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.messageSnippet { display: -webkit-box; overflow: hidden; color: var(--text-muted); font-size: 0.75rem; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+
+.readingPane { min-width: 0; padding: clamp(1rem, 2.2vw, 1.5rem); }
+.readingHeader { display: grid; gap: 0.85rem; border-bottom: 1px solid var(--border); padding-bottom: 1rem; }
+.readingTitleLine { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+.readingSubject { min-width: 0; margin: 0; color: var(--text); font-size: 1.12rem; font-weight: 750; line-height: 1.35; overflow-wrap: anywhere; }
+.messageMeta { display: grid; gap: 0.35rem; color: var(--text-muted); font-size: 0.78rem; overflow-wrap: anywhere; }
+.messageMeta p { margin: 0; }
+.messageMeta strong { color: var(--text); font-weight: 650; }
+.messageBody { margin: 1rem 0 0; overflow-wrap: anywhere; color: var(--text); font: inherit; font-size: 0.875rem; line-height: 1.75; white-space: pre-wrap; }
+.emptyState { display: grid; min-height: 15rem; align-content: center; justify-items: center; gap: 0.5rem; padding: 1.5rem; color: var(--text-muted); text-align: center; }
+.emptyIcon { display: grid; width: 2.8rem; height: 2.8rem; place-items: center; border: 1px solid var(--border); border-radius: 0.9rem; background: var(--surface-raised); color: var(--primary); }
+.emptyTitle { margin: 0; color: var(--text); font-size: 0.9rem; font-weight: 700; }
+.emptyText { margin: 0; max-width: 26rem; font-size: 0.8rem; line-height: 1.5; }
+.mailFooter { border-top: 1px solid var(--border); background: var(--surface-raised); padding: 0.7rem 0.9rem; color: var(--text-muted); font-size: 0.72rem; line-height: 1.45; }
+
+@media (max-width: 900px) {
+  .mailLayout { grid-template-columns: minmax(0, 1fr); }
+  .messageList { max-height: 22rem; border-right: 0; border-bottom: 1px solid var(--border); }
+  .readingPane { min-height: 18rem; }
+}
+
+@media (max-width: 640px) {
+  .accountHeader { align-items: flex-start; flex-direction: column; }
+  .accountActions { width: 100%; }
+  .accountActions > * { flex: 1 1 auto; }
+  .signatureGrid,
+  .fieldGrid { grid-template-columns: minmax(0, 1fr); }
+  .signaturePanel,
+  .composePanel { padding: 0.9rem; }
+  .composeHeader { margin: -0.9rem -0.9rem 0.9rem; padding: 0.9rem; }
+  .searchForm { min-width: 100%; }
+  .messageCount { width: 100%; margin-left: 0; }
+  .composeFooter { align-items: stretch; }
+  .composeActions { width: 100%; justify-content: flex-end; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iconButton,
+  .primaryButton,
+  .secondaryButton,
+  .dangerButton,
+  .folderTab,
+  .messageRow { transition: none; }
+  .spin { animation-duration: 2s; }
+}

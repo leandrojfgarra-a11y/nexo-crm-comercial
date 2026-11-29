@@ -252,7 +252,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
                       </td>
                       <td className={`${td} ${actionStyles.actionsCell}`}>
                         <div className={actionStyles.actions}>
-                        <Link href={`/clientes/${customer.id}`} prefetch={false} aria-label={`Visualizar ficha de ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.viewAction}`}><RelationshipActionIcon name="view" /><span>Visualizar</span></Link>
+                        <Link href={`/clientes/${customer.id}`} prefetch={false} aria-label={`Visualizar ficha de ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.customerTableViewAction}`}><RelationshipActionIcon name="view" /><span>Visualizar</span></Link>
                         <Link href={`/clientes/${customer.id}/editar`} prefetch={false} aria-label={`Editar ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.editAction}`}><RelationshipActionIcon name="edit" /><span>Editar</span></Link>
                         {whatsappHref ? (
                           <a href={whatsappHref} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" aria-label={`Abrir WhatsApp para ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.whatsAppAction}`}><RelationshipActionIcon name="message" /><span>WhatsApp</span></a>
