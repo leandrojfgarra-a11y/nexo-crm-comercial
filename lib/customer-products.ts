@@ -17,6 +17,16 @@ export function normalizeCustomerProduct(value: string) {
 
 export type CustomerProductCatalogItem = { id: string; name: string; internal_code?: string | null; active: boolean }
 
+export type ResolvedCustomerProductOption = {
+  code: string
+  label: string
+  product: CustomerProductCatalogItem
+}
+
+export function isCustomerProductId(value: string) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+}
+
 export function matchCustomerProduct(optionCode: string, products: CustomerProductCatalogItem[], includeInactive = false) {
   const option = CUSTOMER_PRODUCT_OPTIONS.find(item => item.code === optionCode)
   if (!option) return undefined
@@ -47,8 +57,8 @@ export function matchCustomerProduct(optionCode: string, products: CustomerProdu
 }
 
 export function resolveCustomerProductOptions(products: CustomerProductCatalogItem[], includeInactive = false) {
-  return CUSTOMER_PRODUCT_OPTIONS.map(option => ({
-    ...option,
-    product: matchCustomerProduct(option.code, products, includeInactive),
-  }))
+  return products
+    .filter(product => includeInactive || product.active)
+    .map(product => ({ code: product.id, label: product.name, product }))
+    .sort((left, right) => left.label.localeCompare(right.label, 'pt-BR', { sensitivity: 'base' }) || left.code.localeCompare(right.code))
 }

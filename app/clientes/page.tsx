@@ -57,8 +57,8 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
     let productError: { message: string } | null = null
     for (let from = 0; ; from += 1000) {
       const result = actor.isAdministrator
-        ? await supabase.from('products').select('id,name,internal_code,active').eq('company_id', companyId).order('id').range(from, from + 999)
-        : await (supabase as any).from('seller_active_products').select('id,name,internal_code,active').order('id').range(from, from + 999)
+        ? await supabase.from('products').select('id,name,internal_code,active').eq('company_id', companyId).eq('active', true).order('name').order('id').range(from, from + 999)
+        : await (supabase as any).from('seller_active_products').select('id,name,internal_code,active').order('name').order('id').range(from, from + 999)
       if (result.error) {
         productError = result.error
         break
@@ -104,11 +104,11 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
     unfilteredReadPromise,
   ])
   const { products, productError } = catalogResult
-  const productOptions = resolveCustomerProductOptions(products, true)
+  const productOptions = resolveCustomerProductOptions(products)
   const selectedOption = productOptions.find(option => option.code === requestedProductCode)
   const selectedProduct = selectedOption?.product
   const productId = selectedProduct?.id ?? ''
-  const productCode = selectedProduct?.id ? selectedOption?.code ?? '' : ''
+  const productCode = selectedProduct?.id ? selectedProduct.id : ''
   const invalidProduct = Boolean(requestedProductCode && !selectedProduct)
   const productScope = getCustomerProductScope(companyId, productId)
 

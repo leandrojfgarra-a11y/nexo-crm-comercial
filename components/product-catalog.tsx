@@ -5,6 +5,16 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { deleteInactiveProducts, deleteProduct, saveProduct, setProductActive } from '@/app/produtos/actions'
 import { table, th, td } from '@/components/ui'
+import styles from '@/components/product-catalog.module.css'
+
+function ProductActionIcon({ name }: { name: 'edit' | 'power' | 'delete' }) {
+  const paths = {
+    edit: <><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/></>,
+    power: <><path d="M12 2v10"/><path d="M18.4 6.6a8 8 0 1 1-12.8 0"/></>,
+    delete: <><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></>,
+  }
+  return <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={styles.actionIcon}>{paths[name]}</svg>
+}
 
 export type ProductCatalogItem = {
   id: string; name: string; internal_code?: string | null; kind: 'product'|'service'|'certificate'
@@ -26,6 +36,7 @@ export function ProductCatalog({ products, schemaReady, loadError, readOnly = fa
   const [pending, startTransition] = useTransition()
   const [message, setMessage] = useState('')
   const [messageOk, setMessageOk] = useState<boolean | null>(null)
+  const [pendingAction, setPendingAction] = useState<{ id: string; action: 'toggle' | 'delete' } | null>(null)
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -42,9 +53,14 @@ export function ProductCatalog({ products, schemaReady, loadError, readOnly = fa
   function toggle(item: ProductCatalogItem) {
     setMessage(''); setMessageOk(null)
     startTransition(async () => {
-      const result = await setProductActive(item.id, item.active)
-      setMessage(result.message); setMessageOk(result.ok)
-      if (result.ok) router.refresh()
+      setPendingAction({ id: item.id, action: 'toggle' })
+      try {
+        const result = await setProductActive(item.id, item.active)
+        setMessage(result.message); setMessageOk(result.ok)
+        if (result.ok) router.refresh()
+      } finally {
+        setPendingAction(null)
+      }
     })
   }
 
@@ -53,9 +69,14 @@ export function ProductCatalog({ products, schemaReady, loadError, readOnly = fa
     const confirmed = window.confirm(`Confirmar exclusão definitiva de "${item.name}"?\n\nEsta ação não pode ser desfeita. A exclusão só será concluída se o item não possuir vínculos.`)
     if (!confirmed) return
     startTransition(async () => {
-      const result = await deleteProduct(item.id)
-      setMessage(result.message); setMessageOk(result.ok)
-      if (result.ok) router.refresh()
+      setPendingAction({ id: item.id, action: 'delete' })
+      try {
+        const result = await deleteProduct(item.id)
+        setMessage(result.message); setMessageOk(result.ok)
+        if (result.ok) router.refresh()
+      } finally {
+        setPendingAction(null)
+      }
     })
   }
 
@@ -141,7 +162,7 @@ export function ProductCatalog({ products, schemaReady, loadError, readOnly = fa
             </thead>
             <tbody>
               {visible.length ? visible.map(item => (
-                <tr key={item.id} className="border-t transition-colors [border-color:var(--border)] hover:[background-color:var(--surface-hover)]">
+                <tr key={item.id} className={`${styles.productRow} border-t transition-colors [border-color:var(--border)] hover:[background-color:var(--surface-hover)]`}>
                   {inactiveView && <td className={td}><input type="checkbox" aria-label={`Selecionar produto inativo ${item.name}`} checked={selectedInactiveIds.has(item.id)} disabled={item.active} onChange={event => { if (event.target.checked && selectedInactiveIds.size >= 200) { setMessage('Selecione até 200 itens por operação segura.'); setMessageOk(false); return } setSelectedInactiveIds(current => { const next = new Set(current); if (event.target.checked) next.add(item.id); else next.delete(item.id); return next }); setBulkResults([]) }} className="h-4 w-4 accent-blue" /></td>}
                   <td className={td}>
                     <p className="font-semibold text-ink line-clamp-1 text-[13px]">{item.name}</p>
@@ -158,11 +179,17 @@ export function ProductCatalog({ products, schemaReady, loadError, readOnly = fa
                   <td className={td}>
                     <span className={`badge ${item.active ? 'badge-success' : 'badge-neutral'}`}>{item.active ? 'Ativo' : 'Inativo'}</span>
                   </td>
-                  <td className={td}>
-                    <div className="crm-action-group flex flex-wrap gap-1">
-                      <Link href={`/produtos/${item.id}/editar`} title="Editar" aria-label={`Editar ${item.name}`} className="btn-base btn-secondary btn-sm">✎ Editar</Link>
-                      <button type="button" disabled={pending || !schemaReady} onClick={() => toggle(item)} title={item.active ? 'Inativar' : 'Ativar'} className="btn-base btn-ghost btn-sm">{item.active ? '◌ Inativar' : '✓ Ativar'}</button>
-                      <button type="button" disabled={pending || !schemaReady} onClick={() => remove(item)} title="Excluir" className="btn-base btn-danger btn-sm">⌫ Excluir</button>
+                  <td className={`${td} ${styles.actionsCell}`}>
+                    <div className={styles.actions}>
+                      <Link href={`/produtos/${item.id}/editar`} title={`Editar ${item.name}`} aria-label={`Editar ${item.name}`} className={`${styles.actionButton} ${styles.editAction}`}>
+                        <ProductActionIcon name="edit" /><span>Editar</span>
+                      </Link>
+                      <button type="button" disabled={pending || !schemaReady} onClick={() => toggle(item)} title={item.active ? 'Inativar' : 'Ativar'} aria-label={`${item.active ? 'Inativar' : 'Ativar'} ${item.name}`} aria-busy={pendingAction?.id === item.id && pendingAction.action === 'toggle'} className={`${styles.actionButton} ${item.active ? styles.deactivateAction : styles.activateAction}`}>
+                        <ProductActionIcon name="power" /><span>{pendingAction?.id === item.id && pendingAction.action === 'toggle' ? 'Atualizando…' : item.active ? 'Inativar' : 'Ativar'}</span>
+                      </button>
+                      {!item.active && <button type="button" disabled={pending || !schemaReady} onClick={() => remove(item)} title={`Excluir ${item.name}`} aria-label={`Excluir ${item.name}`} aria-busy={pendingAction?.id === item.id && pendingAction.action === 'delete'} className={`${styles.actionButton} ${styles.deleteAction}`}>
+                        <ProductActionIcon name="delete" /><span>{pendingAction?.id === item.id && pendingAction.action === 'delete' ? 'Excluindo…' : 'Excluir'}</span>
+                      </button>}
                     </div>
                   </td>
                 </tr>

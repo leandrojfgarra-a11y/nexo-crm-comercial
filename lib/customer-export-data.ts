@@ -3,7 +3,7 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { applyCustomerListFilters, collectPagedRows, getCustomerProductScope, type CustomerListFilters } from '@/lib/customer-pagination'
 import { buildCustomerSearchFilter, normalizeCustomerSearchInput } from '@/lib/customer-search'
-import { CUSTOMER_PRODUCT_OPTIONS, matchCustomerProduct, type CustomerProductCatalogItem } from '@/lib/customer-products'
+import { isCustomerProductId, type CustomerProductCatalogItem } from '@/lib/customer-products'
 import type { CustomerExportRecord } from '@/lib/customer-export-types'
 
 const EXPORT_PAGE_SIZE = 500
@@ -55,7 +55,7 @@ export function normalizeCustomerSearchFilters(input: { searchTerm?: unknown; st
   }
   const requestedProduct = input.productCode ?? ''
   if (typeof requestedProduct !== 'string') throw new CustomerExportDataError('Produto contratado inválido.', 400)
-  if (requestedProduct && !CUSTOMER_PRODUCT_OPTIONS.some(option => option.code === requestedProduct)) {
+  if (requestedProduct && !isCustomerProductId(requestedProduct)) {
     throw new CustomerExportDataError('Produto contratado inválido.', 400)
   }
   return {
@@ -71,6 +71,8 @@ async function loadProductCatalog(supabase: SupabaseClient, companyId: string) {
     const { data, error } = await supabase.from('products')
       .select('id,name,internal_code,active')
       .eq('company_id', companyId)
+      .eq('active', true)
+      .order('name')
       .order('id')
       .range(from, from + EXPORT_PAGE_SIZE - 1)
     if (error) throw new CustomerExportDataError('Não foi possível consultar o catálogo de produtos da empresa.')
@@ -167,11 +169,10 @@ export async function loadCustomerExportRecords(
   let productLabel: string | null = null
   if (inputFilters.productCode) {
     const catalog = await loadProductCatalog(supabase, companyId)
-    const option = CUSTOMER_PRODUCT_OPTIONS.find(item => item.code === inputFilters.productCode)
-    const match = matchCustomerProduct(inputFilters.productCode, catalog, true)
-    if (!match || !option) throw new CustomerExportDataError('Este produto não tem uma correspondência válida no catálogo da empresa.', 400)
+    const match = catalog.find(product => product.id === inputFilters.productCode && product.active)
+    if (!match) throw new CustomerExportDataError('Este produto não está ativo no catálogo da empresa.', 400)
     productId = match.id
-    productLabel = option.label
+    productLabel = match.name
   }
 
   const listFilters = buildListFilters(companyId, inputFilters, productId)

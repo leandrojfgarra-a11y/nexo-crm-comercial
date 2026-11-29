@@ -1,0 +1,103 @@
+:global(.ui-compact .table-base) .productRow > td {
+  padding-block: 0.45rem;
+  vertical-align: middle;
+}
+
+.actionsCell {
+  width: 1%;
+  min-width: 230px;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.25rem;
+}
+
+.actionButton {
+  display: inline-flex;
+  min-height: 29px;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+  padding: 0.2rem 0.45rem;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.actionButton:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.actionButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.actionIcon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+
+.editAction {
+  border-color: var(--info-border);
+  background: var(--info-bg);
+  color: var(--info-text);
+}
+
+.editAction:hover {
+  border-color: var(--color-blue);
+  background: var(--surface-hover);
+}
+
+.deactivateAction {
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.deactivateAction:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.activateAction {
+  border-color: var(--success-border);
+  background: var(--success-bg);
+  color: var(--success-text);
+}
+
+.activateAction:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.deleteAction {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.deleteAction:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+@media (max-width: 767px) {
+  .actionsCell {
+    min-width: 210px;
+    white-space: normal;
+  }
+
+  .actions {
+    gap: 0.3rem;
+  }
+}
