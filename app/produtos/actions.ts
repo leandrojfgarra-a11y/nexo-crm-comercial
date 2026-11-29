@@ -103,3 +103,36 @@ export async function deleteProduct(id: string): Promise<ProductActionResult> {
   revalidatePath('/produtos'); revalidatePath('/funil'); revalidatePath('/leads')
   return { ok: true, message: row.message || 'Produto/serviço excluído definitivamente.' }
 }
+
+export async function deleteInactiveProducts(ids: string[]): Promise<{ ok: boolean; results: Array<{ id: string; ok: boolean; message: string }> }> {
+  const context = await catalogContext()
+  if ('error' in context) return { ok: false, results: [{ id: '', ok: false, message: context.error.message }] }
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 200 || ids.some(id => !isUuid(id)) || new Set(ids).size !== ids.length) {
+    return { ok: false, results: [{ id: '', ok: false, message: 'Seleção de produtos inválida. Atualize a lista e tente novamente.' }] }
+  }
+
+  const { data: inactiveProducts, error: lookupError } = await context.supabase
+    .from('products').select('id').eq('company_id', context.companyId).eq('active', false).in('id', ids)
+  if (lookupError || (inactiveProducts ?? []).length !== ids.length) {
+    return { ok: false, results: [{ id: '', ok: false, message: 'A seleção contém itens ativos, inexistentes ou de outra empresa. Nenhuma exclusão foi solicitada.' }] }
+  }
+
+  const results: Array<{ id: string; ok: boolean; message: string }> = []
+  for (const id of ids) {
+    const { data, error } = await context.supabase.rpc('delete_product_if_unlinked', { p_product_id: id })
+    if (error) {
+      const missing = ['PGRST202', '42883'].includes(String(error.code ?? '')) || /delete_product_if_unlinked|could not find the function|function .* does not exist/i.test(String(error.message ?? ''))
+      results.push({ id, ok: false, message: missing
+        ? 'Função de exclusão segura ausente no banco; nenhuma exclusão direta foi realizada.'
+        : 'Não foi possível concluir a exclusão segura. Utilize Inativar e verifique o banco.' })
+      continue
+    }
+    const row = (Array.isArray(data) ? data[0] : data) as { ok?: boolean; message?: string } | null
+    results.push({ id, ok: row?.ok === true, message: row?.message || (row?.ok ? 'Produto excluído.' : 'Produto vinculado ou indisponível; preservado.') })
+  }
+
+  if (results.some(result => result.ok)) {
+    revalidatePath('/produtos'); revalidatePath('/funil'); revalidatePath('/leads')
+  }
+  return { ok: results.every(result => result.ok), results }
+}

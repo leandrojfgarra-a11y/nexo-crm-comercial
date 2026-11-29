@@ -135,7 +135,7 @@ export function CustomerExportToolbar({ filters, totalCount }: { filters: Export
     }
   }
 
-  return <div className="grid gap-3 border-b border-slate-200 bg-slate-50/70 p-4 lg:grid-cols-[minmax(220px,1fr)_auto] lg:items-end">
+  return <div className="customer-export-toolbar grid gap-3 border-b border-slate-200 bg-slate-50/70 p-4 lg:grid-cols-[minmax(220px,1fr)_auto] lg:items-end">
     <div className="flex flex-wrap items-end gap-3">
       <label className="flex min-w-[270px] flex-col gap-1 text-sm font-medium text-ink">
         Exportar

@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { createClient } from '@/lib/supabase/server'
 import { Card, Panel, table, th, td } from '@/components/ui'
 import { resolveCustomerPageActor } from '@/lib/customer-page-authorization.server'
-import { applyCustomerListFilters, customerPageHref, getCustomerPagination, getCustomerProductScope, parseCustomerPage } from '@/lib/customer-pagination'
+import { applyCustomerListFilters, customerPageHref, getCustomerPageNumbers, getCustomerPagination, getCustomerProductScope, parseCustomerPage, parseCustomerPageSize } from '@/lib/customer-pagination'
 import { resolveCustomerProductOptions, type CustomerProductCatalogItem } from '@/lib/customer-products'
 import { createCustomerPerformanceTrace } from '@/lib/customer-performance.server'
 import { CustomerExportToolbar, CustomerSelectionProvider, SelectAllCustomersOnPage, SelectCustomerRow } from '@/components/customer-selection'
@@ -11,7 +11,7 @@ import { buildCustomerSearchFilter, normalizeCustomerSearchInput } from '@/lib/c
 import styles from './customers.module.css'
 
 type SearchParamValue = string | string[] | undefined
-type SearchParams = Promise<{ q?: SearchParamValue; status?: SearchParamValue; product?: SearchParamValue; page?: SearchParamValue; notice?: SearchParamValue; customer?: SearchParamValue }>
+type SearchParams = Promise<{ q?: SearchParamValue; status?: SearchParamValue; product?: SearchParamValue; page?: SearchParamValue; page_size?: SearchParamValue; notice?: SearchParamValue; customer?: SearchParamValue }>
 type Person = { id: string; kind: string; name: string; trade_name: string | null; tax_id: string | null; email: string | null; phone: string | null; mobile_phone: string | null; whatsapp: string | null }
 type CustomerRow = { id: string; person_id: string; status: string; since: string; people: Person | Person[] | null }
 const firstSearchParam = (value: SearchParamValue) => Array.isArray(value) ? value[0] ?? '' : value ?? ''
@@ -33,6 +33,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   const term = normalizeCustomerSearchInput(queryText)
   const status = ['active', 'inactive'].includes(statusParam) ? statusParam : 'all'
   const requestedPage = parseCustomerPage(params.page)
+  const pageSize = parseCustomerPageSize(params.page_size)
   const trace = createCustomerPerformanceTrace('list')
   const totalStarted = performance.now()
   const supabase = await createClient()
@@ -87,7 +88,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
     }
     // Page 1 is independent from count; keeping both reads parallel avoids a serial round trip.
     const initialPagePromise = requestedPage === 1 && !suppress
-      ? trace.measure('customer_first_page', () => buildCustomerQuery().range(0, 24), result => result.data?.length)
+      ? trace.measure('customer_first_page', () => buildCustomerQuery().range(0, pageSize - 1), result => result.data?.length)
       : Promise.resolve(null)
     return { countPromise, initialPagePromise, buildCustomerQuery }
   }
@@ -120,7 +121,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
   const [separateTotalMetric, activeCustomersMetric, inactiveCustomersMetric, newCustomersMetric] = customerMetrics
   const allCustomersMetric = reuseDefaultTotal ? countResult : separateTotalMetric ?? countResult
   const metricValue = (result: { count: number | null; error: unknown }) => result.error ? '—' : (result.count ?? 0).toLocaleString('pt-BR')
-  const pagination = getCustomerPagination(requestedPage, totalCount)
+  const pagination = getCustomerPagination(requestedPage, totalCount, pageSize)
   const customerResult = countError
     ? { data: null, error: countError }
     : productError || invalidProduct
@@ -172,6 +173,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
           initialSearchTerm={term}
           status={status as 'all' | 'active' | 'inactive'}
           productCode={requestedProductCode}
+          pageSize={pageSize}
           selectedProductName={selectedProduct?.name ?? ''}
           productOptions={productOptions.map(option => ({ code: option.code, label: option.label, available: Boolean(option.product) }))}
         />
@@ -266,16 +268,34 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
           </div>
           </>
         )}
-        {!customerError && totalCount > 0 && (
-          <nav aria-label="Paginação de clientes" className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4 text-sm">
-            {pagination.page > 1 ? (
-              <Link href={customerPageHref(pagination.page - 1, { term, status, productCode })} prefetch={false} className="btn-base btn-secondary btn-sm">Anterior</Link>
-            ) : <span aria-disabled="true" className="btn-base btn-secondary btn-sm opacity-50">Anterior</span>}
-            <span className="text-center text-muted">Página {pagination.page} de {pagination.totalPages} · {pagination.firstRecord}–{pagination.lastRecord} de {totalCount}</span>
-            {pagination.page < pagination.totalPages ? (
-              <Link href={customerPageHref(pagination.page + 1, { term, status, productCode })} prefetch={false} className="btn-base btn-secondary btn-sm">Próxima</Link>
-            ) : <span aria-disabled="true" className="btn-base btn-secondary btn-sm opacity-50">Próxima</span>}
-          </nav>
+        {!customerError && (
+          <nav aria-label="Paginação de clientes" className={styles.pagination}>
+          <div className={styles.paginationSummary}>
+            <form action="/clientes" method="get" className={styles.pageSizeForm}>
+              {term && <input type="hidden" name="q" value={term} />}
+              {status !== 'all' && <input type="hidden" name="status" value={status} />}
+              {productCode && <input type="hidden" name="product" value={productCode} />}
+              <input type="hidden" name="page" value="1" />
+              <label htmlFor="customer-page-size">Registros por página</label>
+              <select id="customer-page-size" name="page_size" defaultValue={String(pageSize)} className={styles.pageSizeSelect}>
+                {[10, 25, 50, 100].map(size => <option key={size} value={size}>{size}</option>)}
+              </select>
+              <button type="submit" className="btn-base btn-secondary btn-sm">Aplicar</button>
+            </form>
+            <span>Exibindo {pagination.firstRecord}–{pagination.lastRecord} de {totalCount} registros</span>
+          </div>
+          <div className={styles.paginationControls}>
+            {pagination.page > 1
+              ? <Link aria-label="Página anterior" href={customerPageHref(pagination.page - 1, { term, status, productCode, pageSize })} prefetch={false} className="btn-base btn-secondary btn-sm">Anterior</Link>
+              : <span aria-disabled="true" className="btn-base btn-secondary btn-sm opacity-50">Anterior</span>}
+            {getCustomerPageNumbers(pagination.page, pagination.totalPages).map((pageNumber, index) => pageNumber === 'ellipsis'
+              ? <span key={`ellipsis-${index}`} aria-hidden="true" className={styles.pageEllipsis}>…</span>
+              : <Link key={pageNumber} aria-current={pageNumber === pagination.page ? 'page' : undefined} aria-label={`Página ${pageNumber}`} href={customerPageHref(pageNumber, { term, status, productCode, pageSize })} prefetch={false} className={`${styles.pageNumber} ${pageNumber === pagination.page ? styles.currentPage : ''}`}>{pageNumber}</Link>)}
+            {pagination.page < pagination.totalPages
+              ? <Link aria-label="Próxima página" href={customerPageHref(pagination.page + 1, { term, status, productCode, pageSize })} prefetch={false} className="btn-base btn-secondary btn-sm">Próxima</Link>
+              : <span aria-disabled="true" className="btn-base btn-secondary btn-sm opacity-50">Próxima</span>}
+          </div>
+        </nav>
         )}
       </Panel>
     </div>

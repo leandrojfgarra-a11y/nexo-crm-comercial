@@ -5,11 +5,13 @@ import Link from 'next/link'
 import { saveCustomer } from '@/app/clientes/actions'
 import { createQuickAccountant } from '@/app/contadores/actions'
 import { applyLookupValues } from '@/lib/apply-lookup-values'
-import { CUSTOMER_PRODUCT_OPTIONS, matchCustomerProduct } from '@/lib/customer-products'
+import styles from './customer-form.module.css'
+import { formatCustomerMonthlyFee } from '@/lib/customer-current-financial'
 
 export type CustomerFormValues = {
   id?: string; status?: string | null; customer_notes?: string | null; source?: string | null; seller_id?: string | null; accountant_id?: string | null;
   kind?: string | null; name?: string | null; trade_name?: string | null; tax_id?: string | null; email?: string | null; phone?: string | null; mobile_phone?: string | null; whatsapp?: string | null;
+  current_monthly_fee?: number | string | null; current_billing_day?: number | string | null;
   postal_code?: string | null; address_line?: string | null; address_number?: string | null; address_extra?: string | null; district?: string | null; city?: string | null; state?: string | null;
   state_registration?: string | null; municipal_registration?: string | null; icms_contributor?: boolean | null; primary_cnae?: string | null; business_activity?: string | null; tax_regime?: string | null; registration_status?: string | null; opened_at?: string | null; person_notes?: string | null;
 }
@@ -30,7 +32,7 @@ const tabs = [
   { key: 'relacionamento', label: 'Relacionamento Comercial' },
 ] as const
 
-export function CustomerForm({ initial = {}, sellers = [], accountants = [], products = [], customerProducts = [], productLinksReady = false, schemaReady, accountantDetailsReady = false, businessActivityReady = false, mode }: {
+export function CustomerForm({ initial = {}, sellers = [], accountants = [], products = [], customerProducts = [], productLinksReady = false, schemaReady, accountantDetailsReady = false, businessActivityReady = false, currentFinancialSchemaReady = false, mode }: {
   initial?: CustomerFormValues
   sellers?: Option[]
   accountants?: AccountantOption[]
@@ -40,6 +42,7 @@ export function CustomerForm({ initial = {}, sellers = [], accountants = [], pro
   schemaReady: boolean
   accountantDetailsReady?: boolean
   businessActivityReady?: boolean
+  currentFinancialSchemaReady?: boolean
   mode: 'create' | 'edit'
 }) {
   const formRef = useRef<HTMLFormElement>(null)
@@ -180,7 +183,7 @@ export function CustomerForm({ initial = {}, sellers = [], accountants = [], pro
   const isEdit = mode === 'edit'
 
   return (
-    <form ref={formRef} action={saveCustomer} className="space-y-5">
+    <form ref={formRef} action={saveCustomer} className={`${styles.customerForm} space-y-5`}>
       {isEdit && initial.id && <input type="hidden" name="customer_id" value={initial.id} />}
 
       {/* Navegação por abas */}
@@ -371,7 +374,28 @@ export function CustomerForm({ initial = {}, sellers = [], accountants = [], pro
           aria-labelledby="tab-relacionamento-title"
         >
           <h2 id="tab-relacionamento-title" className="sr-only">Relacionamento Comercial</h2>
-          <div className="mt-4 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+          <section className={`${styles.relationshipProductsPanel} mt-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5`} aria-labelledby="customer-current-financial-title">
+            <div className="mb-4">
+              <h3 id="customer-current-financial-title" className="font-semibold text-ink">Informações comerciais e financeiras</h3>
+              <p className="mt-1 text-sm text-muted">Referência atual informada para este cliente. Não cria cobrança nem altera mensalidades dos produtos.</p>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className={label}>
+                Mensalidade total atual (R$)
+                <input name="current_monthly_fee" type="text" inputMode="decimal" autoComplete="off" pattern="(?:[0-9]+(?:,[0-9]{1,2})?|[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{1,2})?|[0-9]+\.[0-9]{1,2})" title="Use valor não negativo com até duas casas decimais, por exemplo 1.250,00." defaultValue={formatCustomerMonthlyFee(initial.current_monthly_fee)} placeholder="0,00" disabled={!currentFinancialSchemaReady} className={input} aria-describedby="current-financial-help" />
+              </label>
+              <label className={label}>
+                Dia de vencimento
+                <input name="current_billing_day" type="number" min="1" max="31" step="1" defaultValue={initial.current_billing_day ?? ''} placeholder="Não informado" disabled={!currentFinancialSchemaReady} className={input} />
+              </label>
+            </div>
+            <p id="current-financial-help" className="mt-3 text-xs text-muted">
+              {currentFinancialSchemaReady
+                ? 'Use valores brasileiros, por exemplo 1.250,00. A mensalidade pode ser zero ou não informada; o vencimento pode ficar em branco.'
+                : 'Edição indisponível até a migration de campos financeiros atuais ser aplicada. Os valores não serão enviados nem descartados silenciosamente.'}
+            </p>
+          </section>
+          <div className={`${styles.relationshipProductsPanel} mt-4 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between`}>
             <div>
               <p className="font-semibold text-ink">Produtos e serviços</p>
               <p className="mt-1 text-sm text-muted">Edite o catálogo central em outra aba; os dados preenchidos neste cadastro serão preservados.</p>
@@ -385,28 +409,25 @@ export function CustomerForm({ initial = {}, sellers = [], accountants = [], pro
               Editar produtos e serviços
             </Link>
           </div>
-          <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4">
+          <div className={`${styles.relationshipProductsPanel} mt-4 rounded-xl border border-slate-200 bg-white p-4`}>
             <h3 className="font-semibold text-ink">Produtos contratados</h3>
             <p className="mt-1 text-sm text-muted">Marque os produtos vinculados. Na importação, mensalidade e vencimento são referências totais do cliente, sem rateio entre produtos.</p>
             {!productLinksReady ? <p className="mt-3 msg-base msg-warning">O relacionamento de produtos não está disponível neste banco; nenhum vínculo será alterado.</p> : <>
               <input type="hidden" name="customer_product_links_enabled" value="1" />
               {selectedProducts.map(link => <input key={link.productId} type="hidden" name="customer_product_id" value={link.productId} />)}
               <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {CUSTOMER_PRODUCT_OPTIONS.map(option => {
-                  const product = matchCustomerProduct(option.code, products)
-                  const checked = Boolean(product && selectedProducts.some(link => link.productId === product.id))
-                  return <label key={option.code} className={`flex min-h-14 items-start gap-3 rounded-lg border p-3 ${product ? 'cursor-pointer border-slate-200 hover:border-blue/50' : 'border-amber-200 bg-amber-50'}`}>
-                    <input type="checkbox" checked={checked} disabled={!product} onChange={event => {
-                      if (!product) return
-                      setSelectedProducts(current => event.target.checked
-                        ? current.some(link => link.productId === product.id) ? current : [...current, { productId: product.id }]
-                        : current.filter(link => link.productId !== product.id))
-                    }} className="mt-0.5 accent-blue" aria-label={option.label} />
-                    <span><strong className="block text-sm">{option.label}</strong><span className="text-xs text-muted">{product?.name ?? 'Correspondência ausente ou ambígua no catálogo; seleção indisponível.'}</span></span>
+                {products.filter(product => product.active).map(product => {
+                  const checked = selectedProducts.some(link => link.productId === product.id)
+                  return <label key={product.id} className={`${styles.productChoice} flex min-h-14 cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-3 hover:border-blue/50`}>
+                    <input type="checkbox" checked={checked} onChange={event => setSelectedProducts(current => event.target.checked
+                      ? current.some(link => link.productId === product.id) ? current : [...current, { productId: product.id }]
+                      : current.filter(link => link.productId !== product.id))} className="mt-0.5 accent-blue" aria-label={product.name} />
+                    <span className="min-w-0"><strong className="block text-sm">{product.name}</strong><span className="text-xs text-muted">{product.kind === 'service' ? 'Serviço' : product.kind === 'certificate' ? 'Certificado' : 'Produto'}{product.internal_code ? ` · ${product.internal_code}` : ''}</span></span>
                   </label>
                 })}
+                {products.filter(product => product.active).length === 0 && <p className="text-sm text-muted">Não há produtos ou serviços ativos disponíveis no catálogo.</p>}
               </div>
-              {selectedProducts.some(link => !products.some(product => product.id === link.productId)) && <p className="mt-3 text-xs text-amber-800">Há vínculos existentes fora do catálogo carregado; eles serão preservados.</p>}
+              {selectedProducts.some(link => !products.some(product => product.id === link.productId && product.active)) && <p className="mt-3 text-xs text-amber-800">Há vínculos existentes com itens inativos ou fora do catálogo carregado; eles serão preservados.</p>}
               <p className="mt-3 text-xs text-muted">Vínculos selecionados: {selectedProducts.length}. O formulário referencia itens existentes no catálogo, sem duplicar produtos.</p>
             </>}
             <Link href="/produtos" target="_blank" rel="noreferrer" className="mt-3 inline-block text-sm font-semibold text-blue hover:underline">Gerenciar catálogo de produtos</Link>

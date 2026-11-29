@@ -4,10 +4,13 @@ import {
   applyCustomerListFilters,
   applyCustomerProductFilter,
   CUSTOMER_PAGE_SIZE,
+  CUSTOMER_PAGE_SIZES,
   customerPageHref,
+  getCustomerPageNumbers,
   getCustomerPagination,
   getCustomerProductScope,
   parseCustomerPage,
+  parseCustomerPageSize,
 } from '../lib/customer-pagination.ts'
 
 test('usa 25 registros por página e cobre totais acima do antigo limite de 500', () => {
@@ -30,6 +33,15 @@ test('normaliza páginas inválidas e limita páginas além do total', () => {
   assert.equal(parseCustomerPage('2oops'), 1)
   assert.equal(parseCustomerPage(['3', '4']), 3)
   assert.equal(getCustomerPagination(30, 51).page, 3)
+})
+
+test('valida os tamanhos permitidos e calcula janelas numéricas com primeira e última página', () => {
+  assert.deepEqual(CUSTOMER_PAGE_SIZES, [10, 25, 50, 100])
+  assert.equal(parseCustomerPageSize('50'), 50)
+  assert.equal(parseCustomerPageSize('101'), 25)
+  assert.equal(parseCustomerPageSize('2oops'), 25)
+  assert.equal(getCustomerPagination(9, 851, 25).from, 200)
+  assert.deepEqual(getCustomerPageNumbers(18, 35), [1, 'ellipsis', 16, 17, 18, 19, 20, 'ellipsis', 35])
 })
 
 test('representa corretamente a lista vazia', () => {
@@ -97,4 +109,9 @@ test('mantém pesquisa, situação e produto ao trocar de página', () => {
     customerPageHref(3, { term: 'Loja & Cia', status: 'active', productCode: 'APP' }),
     '/clientes?q=Loja+%26+Cia&status=active&product=APP&page=3',
   )
+})
+
+test('preserva page_size nos links numéricos e reseta a navegação para a página selecionada', () => {
+  assert.equal(customerPageHref(4, { term: 'Empresa', status: 'active', productCode: 'APP', pageSize: 50 }), '/clientes?q=Empresa&status=active&product=APP&page_size=50&page=4')
+  assert.equal(customerPageHref(1, { term: '', status: 'all', productCode: '', pageSize: 25 }), '/clientes?page=1')
 })

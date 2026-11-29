@@ -221,9 +221,32 @@
 :global(.dark-theme) .customerList .customerClearButton { border-color: #475569; background: #0f1d32; color: #f1f5f9; }
 :global(.dark-theme) .customerList .customerClearButton:hover { background: #1b2c43; }
 :global(.dark-theme) .customerList :global(.customer-export-compact select) { border-color: #475569; background: #0f1d32; color: #f1f5f9; }
+:global(.dark-theme) .customerList :global(.customer-export-toolbar) { border-color: #334155; background: #14243b; color: #e2e8f0; }
+:global(.dark-theme) .customerList :global(.customer-export-toolbar select) { border-color: #475569; background: #0f1d32; color: #f1f5f9; }
+:global(.dark-theme) .customerList :global(.customer-export-toolbar button:disabled) { color: #64748b; }
+:global(.dark-theme) .customerList :global(input[type="checkbox"]) { accent-color: #38bdf8; }
 :global(.dark-theme) .customerList :global(.panel-base > .grid select) { border-color: #475569; background: #0f1d32; color: #f1f5f9; }
 :global(.dark-theme) .customerList :global(table tbody tr:hover) { background: rgb(30 41 59 / .45); }
+:global(.dark-theme) .customerList :global(.bg-slate-100.text-slate-700) { background: #27364b; color: #e2e8f0; }
 :global(.dark-theme) .mobileCustomerCard { border-color: #475569; background: #14243b; color: #e2e8f0; }
 :global(.dark-theme) .mobileCustomerName { color: #7dd3fc; }
 :global(.dark-theme) .mobileCustomerTradeName,
 :global(.dark-theme) .mobileCustomerDetails dt { color: #a8b6c8; }
+
+.pagination { display: grid; gap: .75rem; border-top: 1px solid #e2e8f0; padding: .85rem; font-size: 12px; }
+.paginationSummary, .pageSizeForm, .paginationControls { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.paginationControls { justify-content: flex-end; }
+.pageSizeSelect { min-height: 32px; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--color-surface, #fff); color: var(--color-ink, #172334); padding: .25rem .5rem; }
+.pageNumber { display: inline-flex; min-width: 30px; min-height: 30px; align-items: center; justify-content: center; border: 1px solid #cbd5e1; border-radius: 6px; padding: 0 .45rem; color: var(--color-ink, #172334); text-decoration: none; }
+.pageNumber:hover { background: #f1f5f9; }
+.currentPage { border-color: #2563eb; background: #2563eb; color: #fff; font-weight: 700; }
+.currentPage:hover { background: #1d4ed8; }
+.pageEllipsis { padding: 0 .15rem; color: #64748b; }
+:global(.dark-theme) .pagination { border-color: #334155; }
+:global(.dark-theme) .pageSizeSelect, :global(.dark-theme) .pageNumber { border-color: #475569; background: #0f1d32; color: #e2e8f0; }
+:global(.dark-theme) .pageNumber:hover { background: #1b2c43; }
+:global(.dark-theme) .currentPage { border-color: #2563eb; background: #2563eb; color: #fff; }
+@media (max-width: 767px) {
+  .paginationSummary { align-items: flex-start; flex-direction: column; }
+  .paginationControls { justify-content: flex-start; }
+}

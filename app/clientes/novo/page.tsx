@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { CustomerForm } from '@/components/customer-form'
 import { PageHeader } from '@/components/ui'
-import { hasBusinessActivitySchema, hasCompleteAccountantSchema, hasCompleteCustomerSchema, hasCustomerProductSchema } from '@/lib/customer-schema'
+import { hasBusinessActivitySchema, hasCompleteAccountantSchema, hasCompleteCustomerSchema, hasCustomerProductSchema, hasCurrentCustomerFinancialSchema } from '@/lib/customer-schema'
 import { hasProductCatalogSchema } from '@/lib/product-catalog'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { resolveAdministrativeCommercialActor } from '@/lib/tenant/commercial-authorization.server'
@@ -14,8 +14,8 @@ export default async function NewCustomerPage() {
   const { companyId } = tenant
   const schemaReady = await hasCompleteCustomerSchema(supabase)
   const businessActivityReady = await hasBusinessActivitySchema(supabase)
-  const [accountantDetailsReady, productLinksReady, catalogReady] = await Promise.all([
-    hasCompleteAccountantSchema(supabase), hasCustomerProductSchema(supabase), hasProductCatalogSchema(supabase),
+  const [accountantDetailsReady, productLinksReady, catalogReady, currentFinancialSchemaReady] = await Promise.all([
+    hasCompleteAccountantSchema(supabase), hasCustomerProductSchema(supabase), hasProductCatalogSchema(supabase), hasCurrentCustomerFinancialSchema(supabase),
   ])
   const [{ data: sellers }, { data: accountantRows }, productsResult] = await Promise.all([
     supabase.from('sellers').select('id,name').eq('company_id', companyId).eq('active', true).order('name'),
@@ -26,6 +26,6 @@ export default async function NewCustomerPage() {
   return <>
     <Link href="/clientes" className="mb-5 inline-block text-sm font-semibold text-blue">← Voltar para clientes</Link>
     <PageHeader eyebrow="Relacionamento · Clientes" title="Novo cliente" subtitle="Preencha o cadastro organizado por identificação, dados fiscais, contato e relacionamento." />
-    <CustomerForm mode="create" schemaReady={schemaReady} accountantDetailsReady={accountantDetailsReady} businessActivityReady={businessActivityReady} sellers={sellers ?? []} accountants={accountants} products={catalogReady && !productsResult.error ? (productsResult.data ?? []) as {id:string;name:string;internal_code:string|null;kind:string;default_monthly_value:number|null;reference_price:number|null;active:boolean}[] : []} productLinksReady={productLinksReady && catalogReady && !productsResult.error} />
+    <CustomerForm mode="create" schemaReady={schemaReady} accountantDetailsReady={accountantDetailsReady} businessActivityReady={businessActivityReady} currentFinancialSchemaReady={currentFinancialSchemaReady} sellers={sellers ?? []} accountants={accountants} products={catalogReady && !productsResult.error ? (productsResult.data ?? []) as {id:string;name:string;internal_code:string|null;kind:string;default_monthly_value:number|null;reference_price:number|null;active:boolean}[] : []} productLinksReady={productLinksReady && catalogReady && !productsResult.error} />
   </>
 }

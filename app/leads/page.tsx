@@ -8,6 +8,7 @@ import { repairMojibake } from '@/lib/text-encoding'
 import { messageForLeadStatus } from '@/lib/whatsapp-messages'
 import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
 import { applyCommercialReadScope, assertCommercialOwnership } from '@/lib/tenant/commercial-authorization'
+import styles from './leads.module.css'
 
 type SearchParams = Promise<{ q?: string; status?: string; edit?: string; notice?: string; product?: string; activity?: string; competence?: string; opened_from?: string; opened_to?: string; page?: string; page_size?: string; reset_filters?: string }>
 type Lead = { id: string; person_id: string | null; source: string | null; status: string; seller_id: string | null; converted_at: string | null; interest_product_id: string | null; notes: string | null; created_at: string }
@@ -247,7 +248,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
           </div>
           <Link href="/leads#cadastro" className="btn-base btn-secondary btn-sm">Limpar edição</Link>
         </div>
-        <form action={saveLead} className="grid gap-6">
+        <form action={saveLead} className={`${styles.leadForm} grid gap-6`}>
           {isEdit && editing && <input type="hidden" name="lead_id" value={editing.lead.id} />}
           <fieldset className="grid gap-4 rounded-xl border border-slate-200 p-4 sm:grid-cols-2 lg:grid-cols-3">
             <legend className="px-2 text-sm font-bold">Contato</legend>
@@ -309,7 +310,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
               <p className="text-xs text-muted mt-1">Observações sobre a qualificação deste lead.</p>
             </label>
           </fieldset>
-          <section aria-labelledby="lead-activity-title" className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-4">
+          <section aria-labelledby="lead-activity-title" className={`${styles.leadActivityPanel} overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-4`}>
             <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 mb-4">
               <h3 id="lead-activity-title" className="font-semibold">Comentários e atividade</h3>
               <span className="text-xs text-muted">{isEdit ? `${editActivities.length} registro(s)` : 'Disponível após salvar'}</span>

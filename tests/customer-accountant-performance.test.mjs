@@ -10,7 +10,7 @@ test('customer list reuses the default total count and starts the first page wit
   assert.match(page, /reuseDefaultTotal \? countResult : separateTotalMetric \?\? countResult/)
   assert.match(page, /const \[catalogResult, customerMetrics, unfilteredReadResults\] = await Promise\.all/)
   assert.match(page, /const unfilteredReads = requestedProductCode \? null : createCustomerReads\(null, false\)/)
-  assert.match(page, /buildCustomerQuery\(\)\.range\(0, 24\)/)
+  assert.match(page, /buildCustomerQuery\(\)\.range\(0, pageSize - 1\)/)
   assert.match(page, /initialPageResult && pagination\.page === 1/)
   assert.match(page, /\.eq\('company_id', companyId\)/)
 })

@@ -1,0 +1,21 @@
+.proposalEditor { min-width: 0; }
+:global(.dark-theme) .proposalEditor :global(.bg-white),
+:global(.dark-theme) .proposalEditor :global(.bg-slate-50) { border-color: #334155; background: #14243b; color: #e2e8f0; }
+:global(.dark-theme) .proposalEditor :global(.bg-slate-100) { background: #1e293b; color: #94a3b8; }
+:global(.dark-theme) .proposalEditor input:not([type="checkbox"]),
+:global(.dark-theme) .proposalEditor select,
+:global(.dark-theme) .proposalEditor textarea { border-color: #475569; background-color: #0f1d32; color: #f1f5f9; }
+:global(.dark-theme) .proposalEditor input:read-only,
+:global(.dark-theme) .proposalEditor textarea:read-only { background-color: #1e293b; color: #94a3b8; }
+:global(.dark-theme) .proposalEditor :global(.text-slate-600),
+:global(.dark-theme) .proposalEditor :global(.text-slate-700) { color: #cbd5e1; }
+:global(.dark-theme) .proposalEditor :global(.border-slate-100),
+:global(.dark-theme) .proposalEditor :global(.border-slate-200),
+:global(.dark-theme) .proposalEditor :global(.border-slate-300) { border-color: #475569; }
+:global(.dark-theme) .proposalEditor :global(.bg-emerald-50) { background: #12352e; }
+:global(.dark-theme) .proposalEditor :global(.bg-cyan-50) { background: #123344; }
+:global(.dark-theme) .proposalEditor :global(.text-emerald-600) { color: #6ee7b7; }
+:global(.dark-theme) .proposalEditor :global(.text-cyan-600) { color: #67e8f9; }
+:global(.dark-theme) .proposalEditor :global(.text-amber-900) { color: #fde68a; }
+:global(.dark-theme) .proposalEditor :global(.bg-amber-100) { background: #47320c; }
+:global(.dark-theme) .proposalEditor :global(.text-amber-900) { color: #fde68a; }

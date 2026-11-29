@@ -9,6 +9,11 @@ export async function hasCompleteCustomerSchema(supabase: SupabaseClient) {
   return !people.error && !customers.error && !accountants.error
 }
 
+export async function hasCurrentCustomerFinancialSchema(supabase: SupabaseClient) {
+  const { error } = await supabase.from('customers').select('current_monthly_fee,current_billing_day').limit(0)
+  return !error
+}
+
 export async function hasBusinessActivitySchema(supabase: SupabaseClient) {
   const { error } = await supabase.from('people').select('business_activity').limit(0)
   return !error

@@ -11,6 +11,7 @@ import {
   normalizeCustomerFilterUrlTerm,
   type CustomerFilterState,
 } from '@/lib/customer-filter-navigation'
+import { parseCustomerPageSize } from '@/lib/customer-pagination'
 
 type ProductOption = { code: string; label: string; available: boolean }
 type Props = {
@@ -19,13 +20,14 @@ type Props = {
   productCode: string
   selectedProductName: string
   productOptions: ProductOption[]
+  pageSize: number
 }
 
 function readStatus(value: string | null): CustomerFilterState['status'] {
   return value === 'active' || value === 'inactive' ? value : 'all'
 }
 
-export function CustomerFilters({ initialSearchTerm, status: initialStatus, productCode: initialProductCode, selectedProductName, productOptions }: Props) {
+export function CustomerFilters({ initialSearchTerm, status: initialStatus, productCode: initialProductCode, selectedProductName, productOptions, pageSize: initialPageSize }: Props) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [searchTerm, setSearchTerm] = useState(initialSearchTerm)
@@ -33,7 +35,7 @@ export function CustomerFilters({ initialSearchTerm, status: initialStatus, prod
   const [productCode, setProductCode] = useState(initialProductCode)
   const [isPending, startTransition] = useTransition()
   const currentUrlRef = useRef('')
-  const initialStateKey = customerFilterStateKey({ searchTerm: initialSearchTerm, status: initialStatus, productCode: initialProductCode })
+  const initialStateKey = customerFilterStateKey({ searchTerm: initialSearchTerm, status: initialStatus, productCode: initialProductCode, pageSize: initialPageSize })
   const scheduledStateRef = useRef(initialStateKey)
   const observedUrlStateRef = useRef<string | null>(null)
   const navigateRef = useRef<(href: string) => void>(() => undefined)
@@ -42,7 +44,7 @@ export function CustomerFilters({ initialSearchTerm, status: initialStatus, prod
     startTransition(() => router.replace(href, { scroll: false }))
   }
   const debouncer = useMemo(() => new CustomerFilterDebouncer(href => navigateRef.current(href)), [])
-  const state: CustomerFilterState = { searchTerm, status, productCode }
+  const state: CustomerFilterState = { searchTerm, status, productCode, pageSize: initialPageSize }
   const stateKey = customerFilterStateKey(state)
   const currentQuery = searchParams.toString()
   currentUrlRef.current = currentQuery ? `/clientes?${currentQuery}` : '/clientes'
@@ -57,12 +59,13 @@ export function CustomerFilters({ initialSearchTerm, status: initialStatus, prod
       searchTerm: normalizeCustomerFilterUrlTerm(urlParams.get('q') ?? ''),
       status: readStatus(urlParams.get('status')),
       productCode: urlParams.get('product') ?? '',
+      pageSize: parseCustomerPageSize(urlParams.get('page_size') ?? undefined),
     }
     const urlStateKey = customerFilterStateKey(urlState)
     const href = customerFiltersHref(urlState)
     if (debouncer.acknowledge(href)) {
-      if (urlStateKey !== customerFilterStateKey({ searchTerm, status, productCode })) {
-        debouncer.schedule(customerFiltersHref({ searchTerm, status, productCode }))
+      if (urlStateKey !== customerFilterStateKey({ searchTerm, status, productCode, pageSize: initialPageSize })) {
+        debouncer.schedule(customerFiltersHref({ searchTerm, status, productCode, pageSize: initialPageSize }))
       } else {
         scheduledStateRef.current = urlStateKey
       }
@@ -80,7 +83,7 @@ export function CustomerFilters({ initialSearchTerm, status: initialStatus, prod
       setStatus(urlState.status)
       setProductCode(urlState.productCode)
     }
-  }, [currentQuery, debouncer, productCode, searchTerm, status])
+  }, [currentQuery, debouncer, initialPageSize, productCode, searchTerm, status])
 
   useEffect(() => {
     if (stateKey === scheduledStateRef.current) return
@@ -90,23 +93,23 @@ export function CustomerFilters({ initialSearchTerm, status: initialStatus, prod
     // status/product filters. Other edits use the shared 350 ms debounce.
     if (!normalizeCustomerSearchInput(searchTerm)) debouncer.flush(href)
     else debouncer.schedule(href)
-  }, [debouncer, productCode, searchTerm, stateKey, status])
+  }, [debouncer, initialPageSize, productCode, searchTerm, stateKey, status])
 
   const submitImmediately = useCallback((event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const currentState = { searchTerm, status, productCode }
+    const currentState = { searchTerm, status, productCode, pageSize: initialPageSize }
     scheduledStateRef.current = customerFilterStateKey(currentState)
     debouncer.flush(customerFiltersHref(currentState))
-  }, [debouncer, productCode, searchTerm, status])
+  }, [debouncer, initialPageSize, productCode, searchTerm, status])
 
   const clearAll = useCallback(() => {
-    const cleared: CustomerFilterState = { searchTerm: '', status: 'all', productCode: '' }
+    const cleared: CustomerFilterState = { searchTerm: '', status: 'all', productCode: '', pageSize: initialPageSize }
     setSearchTerm('')
     setStatus('all')
     setProductCode('')
     scheduledStateRef.current = customerFilterStateKey(cleared)
-    debouncer.flush('/clientes')
-  }, [debouncer])
+    debouncer.flush(customerFiltersHref(cleared))
+  }, [debouncer, initialPageSize])
 
   return (
     <form method="get" className={styles.customerFilters} onSubmit={submitImmediately}>

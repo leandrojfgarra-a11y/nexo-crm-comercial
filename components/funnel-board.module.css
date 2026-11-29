@@ -1,0 +1,21 @@
+.board { min-width: 0; }
+:global(.dark-theme) .board :global(.crm-stage-column) { border-color: #334155; background: #14243b; color: #e2e8f0; }
+:global(.dark-theme) .board :global(.crm-stage-column[data-drag-over="true"]) { background: #1a304d; outline: 2px dashed #38bdf8; outline-offset: 2px; }
+:global(.dark-theme) .board :global(.crm-stage-column header) { border-color: #334155; }
+:global(.dark-theme) .board :global(.crm-stage-column header h2) { color: #cbd5e1; }
+:global(.dark-theme) .board :global(.crm-kanban-card) { border-color: #475569; background: #0f1d32; color: #e2e8f0; }
+:global(.dark-theme) .board :global(.crm-kanban-card .text-slate-600),
+:global(.dark-theme) .board :global(.crm-kanban-card .text-slate-700) { color: #cbd5e1; }
+:global(.dark-theme) .board :global(.crm-kanban-card details) { border-color: #334155; }
+:global(.dark-theme) .board :global(.crm-kanban-card summary) { color: #cbd5e1; }
+:global(.dark-theme) .board :global(.crm-stage-column .border-dashed) { border-color: #475569; background: #101e32; color: #94a3b8; }
+:global(.dark-theme) .board :global(.bg-white.rounded-lg.border) { border-color: #475569; background: #14243b; color: #e2e8f0; }
+:global(.dark-theme) .board :global(.commercial-edit-modal .bg-slate-50) { background: #101e32; color: #e2e8f0; }
+:global(.dark-theme) .board :global(.commercial-edit-modal .text-slate-600) { color: #cbd5e1; }
+:global(.dark-theme) .board :global(.commercial-edit-modal input:not([type="checkbox"])),
+:global(.dark-theme) .board :global(.commercial-edit-modal select),
+:global(.dark-theme) .board :global(.commercial-edit-modal textarea) { border-color: #475569; background: #0f1d32; color: #f1f5f9; }
+:global(.dark-theme) .board :global(.commercial-edit-modal input:disabled),
+:global(.dark-theme) .board :global(.commercial-edit-modal textarea:read-only) { background: #1e293b; color: #94a3b8; }
+:global(.dark-theme) .board :global(.commercial-profile-panel .border-slate-100),
+:global(.dark-theme) .board :global(.commercial-profile-panel .border-slate-200) { border-color: #334155; }

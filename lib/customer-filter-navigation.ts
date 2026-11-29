@@ -4,6 +4,7 @@ export type CustomerFilterState = {
   searchTerm: string
   status: 'all' | 'active' | 'inactive'
   productCode: string
+  pageSize?: number
 }
 
 /** URL-safe, semantics-preserving cleanup; LIKE wildcards are handled server-side. */
@@ -21,6 +22,7 @@ export function customerFilterStateKey(filters: CustomerFilterState) {
     normalizeCustomerFilterUrlTerm(filters.searchTerm),
     filters.status,
     filters.productCode,
+    filters.pageSize ?? 25,
   ])
 }
 
@@ -31,6 +33,7 @@ export function customerFiltersHref(filters: CustomerFilterState) {
   if (searchTerm) params.set('q', searchTerm)
   if (filters.status !== 'all') params.set('status', filters.status)
   if (filters.productCode) params.set('product', filters.productCode)
+  if (filters.pageSize && filters.pageSize !== 25) params.set('page_size', String(filters.pageSize))
   const query = params.toString()
   return query ? `/clientes?${query}` : '/clientes'
 }

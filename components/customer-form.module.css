@@ -1,0 +1,12 @@
+.customerForm { min-width: 0; }
+.relationshipProductsPanel, .productChoice, .quickAccountantPanel { transition: background-color .15s ease, border-color .15s ease; }
+:global(.dark-theme) .relationshipProductsPanel { border-color: #475569; background: #14243b; }
+:global(.dark-theme) .productChoice { border-color: #475569; background: #0f1d32; color: #e2e8f0; }
+:global(.dark-theme) .productChoice:hover { border-color: #38bdf8; background: #182b45; }
+:global(.dark-theme) .quickAccountantPanel { border-color: #475569; background: #101e32; color: #e2e8f0; }
+:global(.dark-theme) .customerForm input:not([type="hidden"]),
+:global(.dark-theme) .customerForm select,
+:global(.dark-theme) .customerForm textarea { border-color: #475569; background-color: #0f1d32; color: #f1f5f9; }
+:global(.dark-theme) .customerForm input:disabled,
+:global(.dark-theme) .customerForm select:disabled,
+:global(.dark-theme) .customerForm textarea:disabled { background-color: #1e293b; color: #94a3b8; }

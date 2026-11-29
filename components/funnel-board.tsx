@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { addOpportunityActivity, advanceLeadToFirstContact, closeOpportunity, moveOpportunity, saveOpportunity } from '@/app/oportunidades/actions'
 import type { OpportunityInput } from '@/app/oportunidades/actions'
 import { messageForFunnelStage } from '@/lib/whatsapp-messages'
+import styles from './funnel-board.module.css'
 
 export type FunnelStageView = { id: string; name: string; position: number; is_won: boolean }
 export type FunnelEventView = { id: string; created_at: string; event_type: string; note: string | null; old_value: unknown; new_value: unknown; actor_id: string | null }
@@ -67,6 +68,7 @@ export function FunnelBoard({ stages, cards, subjects, sellers, products, today,
     currentCards.map(card => card.id === update.cardId ? { ...card, stageId: update.stageId } : card),
   )
   const [movingCardIds, setMovingCardIds] = useState<Set<string>>(() => new Set())
+  const [dragOverStageId, setDragOverStageId] = useState<string | null>(null)
 
   const input = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-ink outline-none focus:border-blue focus:ring-2 focus:ring-blue/15'
   const label = 'flex flex-col gap-1.5 text-sm font-medium text-ink'
@@ -238,7 +240,7 @@ export function FunnelBoard({ stages, cards, subjects, sellers, products, today,
     ? '—'
     : value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 
-  return <div>
+  return <div className={styles.board}>
     <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-2">
         <p className="text-sm text-muted">{cards.length} cartões no funil.</p>
@@ -252,7 +254,7 @@ export function FunnelBoard({ stages, cards, subjects, sellers, products, today,
           const column = displayedCards.filter(card => card.stageId === stage.id)
           const stagePalette = ['#2878d0', '#18a7b5', '#805ad5', '#e59a19', '#15966a', '#dc5b82']
           const stageColor = stage.is_won ? '#15966a' : stagePalette[stage.position % stagePalette.length]
-          return <section key={stage.id} onDragOver={event => event.preventDefault()} onDrop={event => dropCard(event, stage)}
+          return <section key={stage.id} data-drag-over={dragOverStageId === stage.id ? 'true' : 'false'} onDragOver={event => { event.preventDefault(); setDragOverStageId(stage.id) }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOverStageId(null) }} onDrop={event => { setDragOverStageId(null); dropCard(event, stage) }}
             style={{ borderTopColor: stageColor }}
             className="crm-stage-column w-[300px] min-h-[400px] shrink-0 rounded-xl border border-t-4 border-slate-200 bg-slate-50/60 p-2">
             <header className="mb-2 flex items-center justify-between border-b border-slate-200 px-1 pb-2">
@@ -260,7 +262,7 @@ export function FunnelBoard({ stages, cards, subjects, sellers, products, today,
               <span aria-label={'Etapa ' + (stage.position + 1)} className="h-2.5 w-2.5 rounded-full ring-3 ring-white/60" style={{ backgroundColor: stageColor }} />
             </header>
             <div className="grid gap-1.5">
-              {column.map(card => { const waUrl = whatsappUrlForCard(card, stage.name); return <article key={card.id} tabIndex={0} onClick={event => { if (!(event.target as HTMLElement).closest('button,select,input,a,summary')) setSelectedCardId(card.id) }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setSelectedCardId(card.id) } }} draggable={card.status !== 'won'} onDragStart={event => event.dataTransfer.setData('text/plain', card.type === 'lead' ? 'lead:' + card.id : card.id)}
+              {column.map(card => { const waUrl = whatsappUrlForCard(card, stage.name); return <article key={card.id} tabIndex={0} onClick={event => { if (!(event.target as HTMLElement).closest('button,select,input,a,summary')) setSelectedCardId(card.id) }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setSelectedCardId(card.id) } }} draggable={card.status !== 'won'} onDragStart={event => event.dataTransfer.setData('text/plain', card.type === 'lead' ? 'lead:' + card.id : card.id)} onDragEnd={() => setDragOverStageId(null)}
                 className="crm-kanban-card rounded-lg border border-slate-200 bg-white p-2 shadow-sm transition-shadow hover:shadow-md max-w-full">
                 <div className="mb-1.5 flex items-start justify-between gap-1.5">
                   <div className="min-w-0 flex-1"><p className="text-[9px] font-bold uppercase tracking-wide text-blue">{card.type === 'lead' ? 'Lead' : card.subjectType === 'customer' ? 'Cliente' : 'Oportunidade'}</p><h3 className="mt-0.5 text-sm font-bold break-words overflow-hidden max-h-[56px]">{card.subjectLabel}</h3></div>

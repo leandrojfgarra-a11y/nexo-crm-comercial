@@ -1,0 +1,12 @@
+.leadForm { min-width: 0; }
+.leadActivityPanel { min-width: 0; }
+:global(.dark-theme) .leadForm input:not([type="hidden"]),
+:global(.dark-theme) .leadForm select,
+:global(.dark-theme) .leadForm textarea { border-color: #475569; background-color: #0f1d32; color: #f1f5f9; }
+:global(.dark-theme) .leadForm input:disabled,
+:global(.dark-theme) .leadForm select:disabled,
+:global(.dark-theme) .leadForm textarea:disabled { background-color: #1e293b; color: #94a3b8; }
+:global(.dark-theme) .leadActivityPanel { border-color: #334155; background: #14243b; color: #e2e8f0; }
+:global(.dark-theme) .leadActivityPanel textarea { border-color: #475569; background: #0f1d32; color: #f1f5f9; }
+:global(.dark-theme) .leadActivityPanel li { border-color: #334155; }
+:global(.dark-theme) .leadActivityPanel li p.text-slate-700 { color: #cbd5e1; }

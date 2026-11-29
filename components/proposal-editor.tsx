@@ -4,6 +4,7 @@ import { useEffect, useState, useTransition, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { createProposal, createProposalVersion } from '@/app/propostas/actions'
 import { createClient } from '@/lib/supabase/client'
+import styles from './proposal-editor.module.css'
 
 export type ProposalCustomer = { id: string; personId: string; name: string; email: string; phone: string }
 export type ProposalOpportunity = { id: string; personId: string; title: string; customerName: string; status?: string }
@@ -119,7 +120,7 @@ export function ProposalEditor({ customers, opportunities, products, proposalId,
   const money = (value: number) => value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 
   return (
-    <section id="cadastro" className="mt-5 card-base p-5">
+    <section id="cadastro" className={`${styles.proposalEditor} mt-5 card-base p-5`}>
       <div className="mb-4"><h2 className="text-lg font-bold">{proposalId ? 'Criar nova versão' : 'Nova proposta'}</h2><p className="mt-1 text-sm text-muted">Os valores e descrições ficam congelados em cada versão. Alterações no catálogo não modificam propostas já criadas.</p></div>
       {!pricingReady && <p role="alert" className="msg-base mt-4 msg-warning">Aplique a migration 202611020002_proposal_recurring_prices.sql para habilitar a gravação dos preços separados.</p>}
       {!templateReady && <p role="alert" className="msg-base mt-4 msg-warning">O modelo com logotipo, dados comerciais e backup opcional depende da migration 202611050002_proposal_branding_and_backup.sql. O SQL está preparado para aplicação manual.</p>}

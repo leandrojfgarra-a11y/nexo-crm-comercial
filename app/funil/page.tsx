@@ -152,7 +152,7 @@ export default async function FunnelPage({ searchParams }: { searchParams: Searc
 
   return (
     <div>
-      <PageHeader eyebrow="CRM · Pipeline" title="Funil de vendas" subtitle="Acompanhe os negócios, avance leads e registre cada mudança de etapa." action="Nova oportunidade" href="#nova-oportunidade" />
+      <PageHeader eyebrow="CRM · Pipeline" title="Funil de vendas" subtitle="Acompanhe os negócios, avance leads e registre cada mudança de etapa." />
       {params.notice === 'lead-negotiation-started' && <p role="status" className="msg-base mt-4 msg-success">Cliente criado com os dados do lead. A oportunidade foi aberta em 1º contato e o registro original do lead foi preservado.</p>}
       {!ready && <div role="alert" className="msg-base mt-4 msg-warning">O funil está em modo de leitura bloqueada porque a migration 202610310004_sales_funnel ainda não está aplicada ou as sete etapas não estão configuradas. Nenhuma gravação foi habilitada.</div>}
       {dataError && <div role="alert" className="msg-base mt-4 msg-danger">{dataErrorMessage || 'Não foi possível carregar os dados do funil. Confira o schema e as políticas RLS.'}</div>}

@@ -4,9 +4,10 @@ import { redirect } from 'next/navigation'
 import { parsePerson } from '@/lib/crm-validation'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'
-import { hasBusinessActivitySchema, hasCompleteCustomerSchema, hasCustomerProductMonthlyFeeSchema, hasCustomerProductSchema } from '@/lib/customer-schema'
+import { hasBusinessActivitySchema, hasCompleteCustomerSchema, hasCustomerProductMonthlyFeeSchema, hasCustomerProductSchema, hasCurrentCustomerFinancialSchema } from '@/lib/customer-schema'
 import { resolveAdministrativeCommercialActor, resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
 import { assertAdministrativeOperation } from '@/lib/tenant/commercial-authorization'
+import { parseCustomerBillingDay, parseCustomerMonthlyFee } from '@/lib/customer-current-financial'
 
 const customerPath = '/clientes'
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -58,6 +59,16 @@ export async function saveCustomer(formData: FormData) {
   if (!['active', 'inactive'].includes(status)) notice('Selecione uma situação válida.')
 
   const schemaReady = await hasCompleteCustomerSchema(supabase)
+  const currentFinancialSchemaReady = await hasCurrentCustomerFinancialSchema(supabase)
+  const monthlyFeeInput = String(formData.get('current_monthly_fee') ?? '')
+  const billingDayInput = String(formData.get('current_billing_day') ?? '')
+  if (!currentFinancialSchemaReady && (formData.has('current_monthly_fee') || formData.has('current_billing_day'))) {
+    notice('Os campos financeiros atuais ainda não estão disponíveis neste banco. Aplique a migration antes de tentar salvar esses valores; nenhum valor foi gravado.')
+  }
+  const currentMonthlyFee = currentFinancialSchemaReady ? parseCustomerMonthlyFee(monthlyFeeInput) : { value: null }
+  const currentBillingDay = currentFinancialSchemaReady ? parseCustomerBillingDay(billingDayInput) : { value: null }
+  if (currentMonthlyFee.error) notice(currentMonthlyFee.error)
+  if (currentBillingDay.error) notice(currentBillingDay.error)
   const businessActivityReady = await hasBusinessActivitySchema(supabase)
   const businessActivity = String(formData.get('business_activity') ?? '').trim()
   if (businessActivity.length > 150) notice('Ramo de atividade deve ter até 150 caracteres.')
@@ -107,7 +118,11 @@ export async function saveCustomer(formData: FormData) {
     registration_status: parsed.value.registrationStatus, opened_at: openedAt || null,
   })
   if (businessActivityReady) person.business_activity = businessActivity || null
-  const commercial = schemaReady ? { status, notes: customerNotes, seller_id: sellerId, accountant_id: accountantId, source: String(formData.get('source') ?? '').trim() || null } : { status, notes: customerNotes }
+  const commercial: Record<string, unknown> = schemaReady ? { status, notes: customerNotes, seller_id: sellerId, accountant_id: accountantId, source: String(formData.get('source') ?? '').trim() || null } : { status, notes: customerNotes }
+  if (currentFinancialSchemaReady) {
+    commercial.current_monthly_fee = currentMonthlyFee.value
+    commercial.current_billing_day = currentBillingDay.value
+  }
 
   if (id) {
     const { data: existing, error: lookupError } = await supabase.from('customers').select('person_id').eq('id', id).eq('company_id', companyId).maybeSingle()

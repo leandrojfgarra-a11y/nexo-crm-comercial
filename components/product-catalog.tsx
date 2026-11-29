@@ -3,7 +3,7 @@
 import { useMemo, useState, useTransition, type FormEvent } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { deleteProduct, saveProduct, setProductActive } from '@/app/produtos/actions'
+import { deleteInactiveProducts, deleteProduct, saveProduct, setProductActive } from '@/app/produtos/actions'
 import { table, th, td } from '@/components/ui'
 
 export type ProductCatalogItem = {
@@ -29,6 +29,9 @@ export function ProductCatalog({ products, schemaReady, loadError, readOnly = fa
   const [search, setSearch] = useState('')
   const [typeFilter, setTypeFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [selectedInactiveIds, setSelectedInactiveIds] = useState<Set<string>>(() => new Set())
+  const [bulkResults, setBulkResults] = useState<Array<{ id: string; ok: boolean; message: string }>>([])
+  const inactiveView = statusFilter === 'false'
   const visible = useMemo(() => products.filter(product => {
     const text = [product.name,product.internal_code,product.commercial_category,product.description].filter(Boolean).join(' ').toLocaleLowerCase('pt-BR')
     return (!search || text.includes(search.toLocaleLowerCase('pt-BR'))) &&
@@ -56,6 +59,23 @@ export function ProductCatalog({ products, schemaReady, loadError, readOnly = fa
     })
   }
 
+  function removeSelectedInactive() {
+    const ids = visible.filter(item => !item.active && selectedInactiveIds.has(item.id)).map(item => item.id)
+    if (!ids.length) return
+    if (!window.confirm(`Solicitar a exclusão segura de ${ids.length} produto(s) inativo(s)? Itens com vínculos comerciais ou históricos serão preservados pelo banco.`)) return
+    setMessage(''); setMessageOk(null)
+    startTransition(async () => {
+      const result = await deleteInactiveProducts(ids)
+      const deleted = result.results.filter(item => item.ok).length
+      const blocked = result.results.length - deleted
+      setBulkResults(result.results)
+      setMessage(`${deleted} excluído(s), ${blocked} preservado(s)/rejeitado(s). ${result.results.filter(item => !item.ok).map(item => item.message).filter(Boolean).join(' ')}`)
+      setMessageOk(result.ok)
+      setSelectedInactiveIds(new Set())
+      if (deleted) router.refresh()
+    })
+  }
+
   const field = 'flex flex-col gap-1'
   const labelText = 'compact-label'
   const inputBase = 'w-full rounded-md px-2.5 py-2 text-[13px]'
@@ -80,11 +100,11 @@ export function ProductCatalog({ products, schemaReady, loadError, readOnly = fa
           <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-12">
             <label className={`${field} sm:col-span-2 lg:col-span-2 xl:col-span-5`}>
               <span className={labelText}>Pesquisar</span>
-              <input value={search} onChange={event => setSearch(event.target.value)} placeholder="Nome, código, categoria ou descrição" className={inputBase} aria-label="Pesquisar produtos e serviços" />
+              <input value={search} onChange={event => { setSearch(event.target.value); setSelectedInactiveIds(new Set()); setBulkResults([]) }} placeholder="Nome, código, categoria ou descrição" className={inputBase} aria-label="Pesquisar produtos e serviços" />
             </label>
             <label className={`${field} sm:col-span-1 lg:col-span-1 xl:col-span-2`}>
               <span className={labelText}>Tipo</span>
-              <select value={typeFilter} onChange={event => setTypeFilter(event.target.value)} className={inputBase} aria-label="Filtrar por tipo">
+              <select value={typeFilter} onChange={event => { setTypeFilter(event.target.value); setSelectedInactiveIds(new Set()); setBulkResults([]) }} className={inputBase} aria-label="Filtrar por tipo">
                 <option value="all">Todos</option>
                 <option value="product">Produto</option>
                 <option value="service">Serviço</option>
@@ -93,25 +113,36 @@ export function ProductCatalog({ products, schemaReady, loadError, readOnly = fa
             </label>
             <label className={`${field} sm:col-span-1 lg:col-span-1 xl:col-span-2`}>
               <span className={labelText}>Status</span>
-              <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)} className={inputBase} aria-label="Filtrar por status">
+              <select value={statusFilter} onChange={event => { setStatusFilter(event.target.value); setSelectedInactiveIds(new Set()); setBulkResults([]) }} className={inputBase} aria-label="Filtrar por status">
                 <option value="all">Todos</option>
                 <option value="true">Ativos</option>
                 <option value="false">Inativos</option>
               </select>
             </label>
             <div className="flex items-end sm:col-span-2 lg:col-span-4 xl:col-span-3">
-              <button type="button" className="btn-base btn-secondary btn-sm w-full sm:w-auto">Limpar</button>
+              <button type="button" onClick={() => { setSearch(''); setTypeFilter('all'); setStatusFilter('all'); setSelectedInactiveIds(new Set()); setBulkResults([]) }} className="btn-base btn-secondary btn-sm w-full sm:w-auto">Limpar</button>
             </div>
           </div>
+          {inactiveView && <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-2 text-xs text-muted">
+              <input type="checkbox" aria-label="Selecionar produtos inativos visíveis" checked={visible.length > 0 && visible.every(item => selectedInactiveIds.has(item.id))} onChange={event => { const ids = visible.filter(item => !item.active).map(item => item.id); const limited = ids.slice(0, 200); setSelectedInactiveIds(new Set(event.target.checked ? limited : [])); setBulkResults([]); if (event.target.checked && ids.length > 200) { setMessage('Seleção limitada a 200 itens por operação segura. Repita para o próximo lote.'); setMessageOk(false) } }} className="h-4 w-4 accent-blue" />
+              Selecionar inativos visíveis
+            </label>
+            <button type="button" onClick={removeSelectedInactive} disabled={pending || selectedInactiveIds.size === 0} className="btn-base btn-danger btn-sm disabled:opacity-50">Excluir selecionados ({selectedInactiveIds.size})</button>
+          </div>}
+          {bulkResults.length > 0 && <ul aria-label="Resultado individual da exclusão segura" className="mt-3 grid gap-1 text-xs">
+            {bulkResults.map(result => <li key={result.id} className={result.ok ? 'text-emerald-700' : 'text-amber-700'}><strong>{products.find(item => item.id === result.id)?.name ?? 'Item selecionado'}:</strong> {result.message}</li>)}
+          </ul>}
         </div>
         <div className="overflow-x-auto">
           <table className={`${table} min-w-[900px]`}>
             <thead>
-              <tr>{['Nome / código','Tipo / categoria','Instalação','Mensalidade','Preço avulso','Custo padrão','Status','Ações'].map(column => <th key={column} className={th}>{column}</th>)}</tr>
+              <tr>{[...(inactiveView ? ['Selecionar'] : []), ...['Nome / código','Tipo / categoria','Instalação','Mensalidade','Preço avulso','Custo padrão','Status','Ações']].map(column => <th key={column} className={th}>{column}</th>)}</tr>
             </thead>
             <tbody>
               {visible.length ? visible.map(item => (
                 <tr key={item.id} className="border-t transition-colors [border-color:var(--border)] hover:[background-color:var(--surface-hover)]">
+                  {inactiveView && <td className={td}><input type="checkbox" aria-label={`Selecionar produto inativo ${item.name}`} checked={selectedInactiveIds.has(item.id)} disabled={item.active} onChange={event => { if (event.target.checked && selectedInactiveIds.size >= 200) { setMessage('Selecione até 200 itens por operação segura.'); setMessageOk(false); return } setSelectedInactiveIds(current => { const next = new Set(current); if (event.target.checked) next.add(item.id); else next.delete(item.id); return next }); setBulkResults([]) }} className="h-4 w-4 accent-blue" /></td>}
                   <td className={td}>
                     <p className="font-semibold text-ink line-clamp-1 text-[13px]">{item.name}</p>
                     <p className="mt-0 text-[11px] text-muted line-clamp-1">{item.internal_code || 'Sem código'}</p>
@@ -129,15 +160,15 @@ export function ProductCatalog({ products, schemaReady, loadError, readOnly = fa
                   </td>
                   <td className={td}>
                     <div className="crm-action-group flex flex-wrap gap-1">
-                      <Link href={`/produtos/${item.id}/editar`} className="btn-base btn-secondary btn-sm">Editar</Link>
-                      <button type="button" disabled={pending || !schemaReady} onClick={() => toggle(item)} className="btn-base btn-ghost btn-sm">{item.active ? 'Inativar' : 'Ativar'}</button>
-                      <button type="button" disabled={pending || !schemaReady} onClick={() => remove(item)} className="btn-base btn-danger btn-sm">Excluir</button>
+                      <Link href={`/produtos/${item.id}/editar`} title="Editar" aria-label={`Editar ${item.name}`} className="btn-base btn-secondary btn-sm">✎ Editar</Link>
+                      <button type="button" disabled={pending || !schemaReady} onClick={() => toggle(item)} title={item.active ? 'Inativar' : 'Ativar'} className="btn-base btn-ghost btn-sm">{item.active ? '◌ Inativar' : '✓ Ativar'}</button>
+                      <button type="button" disabled={pending || !schemaReady} onClick={() => remove(item)} title="Excluir" className="btn-base btn-danger btn-sm">⌫ Excluir</button>
                     </div>
                   </td>
                 </tr>
               )) : (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center">
+                  <td colSpan={inactiveView ? 9 : 8} className="px-4 py-8 text-center">
                     <p className="text-xs font-medium text-ink">{products.length ? 'Nenhum item corresponde aos filtros.' : 'Nenhum produto ou serviço cadastrado.'}</p>
                     <p className="mt-0.5 text-[11px] text-muted">{products.length ? 'Ajuste a pesquisa ou os filtros para ampliar os resultados.' : 'Cadastre o primeiro item para exibi-lo no catálogo.'}</p>
                   </td>
