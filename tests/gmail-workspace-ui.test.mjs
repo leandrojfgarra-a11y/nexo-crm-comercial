@@ -5,18 +5,20 @@ import vm from 'node:vm'
 
 const read = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8')
 
-test('Gmail workspace uses a dedicated responsive UI module and semantic folder tabs', async () => {
+test('Gmail workspace uses a dedicated responsive UI module and semantic folder navigation', async () => {
   const component = await read('components/gmail-workspace.tsx')
   const css = await read('components/gmail-workspace.module.css')
   assert.match(component, /from '\.\/gmail-workspace\.module\.css'/)
   for (const className of ['accountHeader','accountActions','folderNav','folderTab','messageList','messageRow','readingPane','composePanel']) {
     assert.ok(css.includes(`.${className}`), `missing Gmail layout style ${className}`)
   }
-  assert.match(component, /role="tablist" aria-label="Pastas e marcadores do Gmail"/)
-  assert.match(component, /aria-selected=\{folder === item\.id\}/)
+  assert.match(component, /<nav className=\{styles\.folderNav\} aria-label="Pastas e marcadores do Gmail"/)
+  assert.match(component, /aria-current=\{folder === item\.id \? 'page' : undefined\}/)
   assert.match(component, /styles\.folderTabActive/)
-  assert.match(css, /@media \(max-width: 900px\)/)
-  assert.match(css, /@media \(max-width: 640px\)/)
+  assert.match(css, /@media \(max-width: 1050px\)/)
+  assert.match(css, /@media \(max-width: 700px\)/)
+  assert.match(css, /grid-template-columns: minmax\(15rem, 0\.78fr\) minmax\(0, 1\.35fr\)/)
+  assert.match(css, /\.mobileReading \.messageList \{ display: none; \}/)
 })
 
 test('existing Gmail actions and OAuth/API routes remain wired', async () => {
@@ -124,7 +126,7 @@ test('first Gmail load is deferred and guarded while manual folder, search, and 
   const component = await read('components/gmail-workspace.tsx')
   assert.match(component, /await Promise\.resolve\(\)[\s\S]*?fetch\(`\/api\/gmail\/messages\?/)
   assert.match(component, /let active = true[\s\S]*?Promise\.resolve\(\)\.then\(\(\) => \{ if \(active\) void loadMessages\('', 'inbox'\) \}\)[\s\S]*?return \(\) => \{ active = false \}/)
-  assert.match(component, /onClick=\{\(\) => \{ setFolder\(item\.id\); void loadMessages\(search, item\.id\) \}\}/)
-  assert.match(component, /onSubmit=\{event => \{ event\.preventDefault\(\); void loadMessages\(search, folder\) \}\}/)
+  assert.match(component, /onClick=\{\(\) => \{ setFolder\(item\.id\); setSelected\(null\); setMobileReading\(false\); void loadMessages\(search, item\.id\) \}\}/)
+  assert.match(component, /onSubmit=\{event => \{ event\.preventDefault\(\); setSelected\(null\); setMobileReading\(false\); void loadMessages\(search, folder\) \}\}/)
   assert.match(component, /onClick=\{\(\) => void loadMessages\(search, folder\)\}/)
 })

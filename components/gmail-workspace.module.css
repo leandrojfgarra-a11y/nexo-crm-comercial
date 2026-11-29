@@ -426,3 +426,152 @@
   .messageRow { transition: none; }
   .spin { animation-duration: 2s; }
 }
+
+/* Central de e-mails: três áreas compactas, com superfícies sólidas e sem bordas claras. */
+.workspace { gap: 0.7rem; }
+.compactNotice { width: fit-content; max-width: 100%; margin: 0; border-radius: 0.55rem; padding: 0.45rem 0.7rem; font-size: 0.75rem; line-height: 1.35; }
+.accountHeader { gap: 0.75rem; padding: 0.7rem 0.9rem; border: 1px solid var(--border); border-top: 2px solid var(--primary); border-radius: 0.8rem; box-shadow: none; }
+.accountIcon { width: 2.35rem; height: 2.35rem; background: linear-gradient(145deg, #2563eb, #4f46e5); color: #fff; }
+.accountEmail { font-size: 0.87rem; }
+.accountNote { font-size: 0.68rem; }
+.eyebrow { display: flex; align-items: center; gap: 0.4rem; }
+.connectedDot { display: inline-block; width: 0.45rem; height: 0.45rem; border-radius: 50%; background: #16a34a; box-shadow: 0 0 0 2px rgb(22 163 74 / 15%); }
+.accountActions { gap: 0.35rem; }
+.accountActions .primaryButton,
+.accountActions .secondaryButton,
+.accountActions .dangerButton,
+.refreshButton,
+.signatureButton,
+.replyButton,
+.sendButton { min-height: 2.05rem; border: 1px solid transparent; border-radius: 0.45rem; padding: 0.35rem 0.65rem; font-size: 0.75rem; font-weight: 650; }
+.composeButton,
+.sendButton,
+.replyButton { background: #2563eb; border-color: #2563eb; color: #fff; }
+.composeButton:hover:not(:disabled),
+.sendButton:hover:not(:disabled),
+.replyButton:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+.refreshButton { background: #dbeafe; border-color: rgb(29 78 216 / 20%); color: #1d4ed8; }
+.refreshButton:hover:not(:disabled) { background: #bfdbfe; border-color: rgb(29 78 216 / 36%); color: #1d4ed8; }
+.signatureButton { background: #f3e8ff; border-color: rgb(126 34 206 / 20%); color: #7e22ce; }
+.signatureButton:hover:not(:disabled) { background: #e9d5ff; border-color: rgb(126 34 206 / 36%); color: #7e22ce; }
+.accountActions .dangerButton { background: #fee2e2; border-color: rgb(185 28 28 / 20%); color: #b91c1c; }
+.accountActions .dangerButton:hover:not(:disabled) { background: #fecaca; border-color: rgb(185 28 28 / 36%); color: #b91c1c; filter: none; }
+.primaryButton:focus-visible,
+.secondaryButton:focus-visible,
+.dangerButton:focus-visible,
+.folderTab:focus-visible,
+.messageRow:focus-visible,
+.searchInput:focus-visible,
+.field:focus-visible,
+.bodyField:focus-visible,
+.toolButton:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.accountActions button:disabled,
+.accountActions button[aria-busy="true"],
+.sendButton:disabled,
+.refreshButton:disabled { cursor: not-allowed; opacity: 0.58; }
+.mailPanel { height: clamp(30rem, calc(100dvh - 17rem), 52rem); min-height: 28rem; grid-template-columns: 12.5rem minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); overflow: hidden; border: 1px solid var(--border); border-radius: 0.8rem; background: var(--surface); box-shadow: 0 5px 18px rgb(15 35 60 / 5%); }
+.folderSidebar { min-width: 0; border-right: 1px solid var(--border); background: var(--surface-raised); padding: 0.75rem 0.55rem; }
+.folderHeading { margin: 0 0 0.55rem 0.6rem; color: var(--text-muted); font-size: 0.68rem; font-weight: 750; letter-spacing: 0.08em; text-transform: uppercase; }
+.folderNav { display: grid; gap: 0.2rem; }
+.folderTab { width: 100%; min-height: 2.35rem; justify-content: flex-start; border: 1px solid transparent; border-radius: 0.45rem; padding: 0.5rem 0.65rem; color: var(--text-muted); font-size: 0.78rem; text-align: left; }
+.folderTab:hover { background: var(--surface-hover); color: var(--text); }
+.folderTabActive { border-color: transparent; background: var(--info-bg); color: var(--info-text); box-shadow: inset 2px 0 var(--primary); }
+.folderTabActive:hover { background: var(--info-bg); color: var(--info-text); }
+.folderIcon { width: 1rem; height: 1rem; flex: 0 0 1rem; }
+.mailContent { display: grid; min-width: 0; min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
+.mailToolbar { min-height: 3.8rem; align-items: center; gap: 0.65rem; border-bottom: 1px solid var(--border); background: var(--surface); padding: 0.55rem 0.75rem; }
+.searchForm { min-width: 0; align-items: center; gap: 0.45rem; }
+.searchLabel { gap: 0; }
+.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; clip-path: inset(50%); }
+.searchInputWrap { width: 100%; }
+.searchInput { min-height: 2.35rem; border-color: var(--border); border-radius: 999px; background: var(--surface-raised); font-size: 0.8rem; }
+.searchInput:focus-visible { border-color: var(--primary); }
+.activeFolderLabel { margin: 0 0 0 auto; color: var(--text-muted); font-size: 0.75rem; font-weight: 650; white-space: nowrap; }
+.mailLayout { min-height: 0; grid-template-columns: minmax(15rem, 0.78fr) minmax(0, 1.35fr); }
+.messageList { max-height: none; min-height: 0; border-right: 1px solid var(--border); background: var(--surface); }
+.messageRow { position: relative; grid-template-columns: 2.2rem minmax(0, 1fr); align-items: start; gap: 0.65rem; padding: 0.7rem 0.75rem; }
+.messageRow:hover { background: var(--surface-hover); }
+.messageRowSelected { background: var(--info-bg); box-shadow: inset 3px 0 var(--primary); }
+.messageRowSelected:hover { background: var(--info-bg); }
+.senderAvatar,
+.readerSenderAvatar { display: grid; width: 2.1rem; height: 2.1rem; flex: 0 0 auto; place-items: center; border-radius: 50%; background: #e0e7ff; color: #3730a3; font-size: 0.68rem; font-weight: 750; }
+.messageContent { display: grid; min-width: 0; gap: 0.22rem; }
+.messageSenderLine { gap: 0.4rem; }
+.messageSender { font-size: 0.78rem; }
+.messageDate { font-size: 0.65rem; }
+.messageSubject { font-size: 0.77rem; font-weight: 700; }
+.messageSnippet { font-size: 0.72rem; -webkit-line-clamp: 1; }
+.readingPane { min-height: 0; overflow: auto; padding: clamp(1rem, 2vw, 1.5rem); background: var(--surface); }
+.messageReader { display: grid; gap: 1rem; max-width: 56rem; margin-inline: auto; }
+.readingHeader { gap: 0.8rem; padding-bottom: 0.9rem; }
+.readingTitleLine { align-items: center; }
+.readingSubject { font-size: clamp(1.05rem, 1.4vw, 1.3rem); }
+.messageMeta { grid-template-columns: 2.1rem minmax(0, 1fr) auto; align-items: center; gap: 0.7rem; font-size: 0.75rem; }
+.readerSenderAvatar { width: 2rem; height: 2rem; }
+.readerDetails { display: grid; min-width: 0; gap: 0.2rem; overflow-wrap: anywhere; }
+.readerSender { margin: 0; color: var(--text); font-weight: 700; }
+.readerDate { color: var(--text-muted); font-size: 0.7rem; text-align: right; }
+.messageBody { margin-top: 0; padding: 0.25rem 0 1rem; font-size: 0.9rem; line-height: 1.8; }
+.emptyState { min-height: 100%; }
+.backToList { display: none; }
+.signaturePanel,
+.composePanel { padding: 0.95rem; box-shadow: none; }
+.composeHeader { margin: -0.95rem -0.95rem 0.8rem; padding: 0.75rem 0.95rem; }
+.replyButton { flex: 0 0 auto; }
+.signatureButton:focus-visible,
+.refreshButton:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+:global(.dark-theme) .accountIcon { background: linear-gradient(145deg, #2563eb, #4f46e5); color: #fff; }
+:global(.dark-theme) .composeButton,
+:global(.dark-theme) .sendButton,
+:global(.dark-theme) .replyButton { background: #2563eb; border-color: #2563eb; color: #fff; }
+:global(.dark-theme) .composeButton:hover:not(:disabled),
+:global(.dark-theme) .sendButton:hover:not(:disabled),
+:global(.dark-theme) .replyButton:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+:global(.dark-theme) .refreshButton { background: #193451; border-color: rgb(147 197 253 / 24%); color: #93c5fd; }
+:global(.dark-theme) .refreshButton:hover:not(:disabled) { background: #234566; border-color: rgb(147 197 253 / 42%); color: #bfdbfe; }
+:global(.dark-theme) .signatureButton { background: #3b2b52; border-color: rgb(216 180 254 / 24%); color: #d8b4fe; }
+:global(.dark-theme) .signatureButton:hover:not(:disabled) { background: #4a3568; border-color: rgb(216 180 254 / 42%); color: #e9d5ff; }
+:global(.dark-theme) .accountActions .dangerButton { background: #432b31; border-color: rgb(252 165 165 / 24%); color: #fca5a5; }
+:global(.dark-theme) .accountActions .dangerButton:hover:not(:disabled) { background: #55343b; border-color: rgb(252 165 165 / 42%); color: #fecaca; }
+:global(.dark-theme) .senderAvatar,
+:global(.dark-theme) .readerSenderAvatar { background: #283b59; color: #bfdbfe; }
+
+@media (max-width: 1050px) {
+  .mailPanel { height: clamp(30rem, calc(100dvh - 15rem), 48rem); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .folderSidebar { border-right: 0; border-bottom: 1px solid var(--border); padding: 0.45rem 0.65rem; }
+  .folderHeading { display: none; }
+  .folderNav { display: flex; overflow-x: auto; scrollbar-width: thin; }
+  .folderTab { width: auto; flex: 0 0 auto; }
+}
+
+@media (max-width: 700px) {
+  .accountHeader { align-items: center; flex-direction: row; flex-wrap: wrap; padding: 0.65rem; }
+  .accountIdentity { flex: 1 1 100%; }
+  .accountActions { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .accountActions > * { width: 100%; flex: initial; }
+  .accountActions button { min-height: 2.25rem; }
+  .mailPanel { height: min(70dvh, 44rem); min-height: 24rem; grid-template-rows: auto minmax(0, 1fr); }
+  .folderSidebar { padding-inline: 0.45rem; }
+  .folderNav { gap: 0.2rem; }
+  .folderTab { min-height: 2.15rem; gap: 0.35rem; padding: 0.4rem 0.55rem; font-size: 0.72rem; }
+  .folderIcon { width: 0.9rem; height: 0.9rem; }
+  .mailToolbar { flex-wrap: nowrap; padding: 0.5rem; }
+  .searchForm { width: 100%; }
+  .activeFolderLabel { display: none; }
+  .mailLayout { grid-template-columns: minmax(0, 1fr); }
+  .messageList { border-right: 0; }
+  .readingPane { display: none; }
+  .mobileReading .messageList { display: none; }
+  .mobileReading .readingPane { display: block; }
+  .backToList { display: inline-flex; width: fit-content; border: 0; background: transparent; padding: 0; color: var(--primary); font: inherit; font-size: 0.78rem; font-weight: 650; cursor: pointer; }
+  .readingTitleLine { align-items: flex-start; }
+  .messageMeta { grid-template-columns: 2rem minmax(0, 1fr); }
+  .readerDate { grid-column: 2; text-align: left; }
+  .messageRow { padding: 0.65rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .accountActions button,
+  .folderTab,
+  .messageRow { transition: none; }
+}

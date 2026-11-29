@@ -71,6 +71,25 @@ function dateLabel(value: string) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('pt-BR')
 }
 
+function dateCompact(value: string) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  const today = new Date()
+  const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
+  return new Intl.DateTimeFormat('pt-BR', sameDay ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: 'short' }).format(date)
+}
+
+function senderName(value: string) {
+  const match = value.match(/^\s*"?([^"<]+?)"?\s*<([^>]+)>\s*$/)
+  return (match?.[1] || match?.[2] || value).trim()
+}
+
+function senderInitials(value: string) {
+  const parts = senderName(value).split(/[\s@._-]+/).filter(Boolean)
+  return `${parts[0]?.[0] ?? '?'}${parts.length > 1 ? parts[parts.length - 1][0] : ''}`.toLocaleUpperCase('pt-BR')
+}
+
 function SignaturePreview({ signature, logo }: { signature: string; logo: string }) {
   const [name = '', role = '', company = '', ...contacts] = signature.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   return <div className={styles.signaturePreview}>
@@ -107,6 +126,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   const [logoBusy, setLogoBusy] = useState(false)
   const [signatureEditor, setSignatureEditor] = useState(false)
   const [connectPending, setConnectPending] = useState(false)
+  const [mobileReading, setMobileReading] = useState(false)
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const logoInputRef = useRef<HTMLInputElement>(null)
 
@@ -114,7 +134,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
 
   const loadMessages = useCallback(async (query = '', targetFolder: Folder = 'inbox') => {
     await Promise.resolve()
-    setLoading(true); setError(''); setSelected(null)
+    setLoading(true); setError(''); setSelected(null); setMobileReading(false)
     try {
       const params = new URLSearchParams({ q: query, folder: targetFolder })
       const response = await fetch(`/api/gmail/messages?${params}`, { cache: 'no-store' })
@@ -134,13 +154,14 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
 
   async function openMessage(id: string) {
     setError(''); setSelected(null)
+    setMobileReading(true)
     setOpeningMessage(true)
     try {
       const response = await fetch(`/api/gmail/messages/${encodeURIComponent(id)}`, { cache: 'no-store' })
       const data = await response.json() as { ok?: boolean; error?: string; message?: MailDetail }
       if (!response.ok || !data.ok || !data.message) throw new Error(data.error || 'Não foi possível abrir esta mensagem.')
       setSelected(data.message)
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Falha ao abrir e-mail.') }
+    } catch (cause) { setMobileReading(false); setError(cause instanceof Error ? cause.message : 'Falha ao abrir e-mail.') }
     finally { setOpeningMessage(false) }
   }
 
@@ -257,13 +278,13 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
 
   return (
     <div className={`gmail-workspace ${styles.workspace}`}>
-      {noticeText[notice] && <p role="status" className={`msg-base ${notice === 'connected' ? 'msg-success' : 'msg-warning'}`}>{noticeText[notice]}</p>}
+      {noticeText[notice] && <p role="status" className={`msg-base ${styles.compactNotice} ${notice === 'connected' ? 'msg-success' : 'msg-warning'}`}>{noticeText[notice]}</p>}
       {!configured && <p role="alert" className="msg-base msg-warning">Configure as credenciais OAuth e a chave de criptografia do Gmail no servidor antes de conectar uma conta.</p>}
       {lookupState === 'schema-unavailable' && <p role="alert" className="msg-base msg-warning">A estrutura Gmail não foi encontrada ou está incompleta. Confirme a migration já aprovada antes de qualquer alteração no banco.</p>}
       {lookupState === 'lookup-failed' && <p role="alert" className="msg-base msg-danger">Não foi possível verificar a conexão Gmail da empresa atual. A conexão foi bloqueada por segurança; atualize a página ou solicite suporte.</p>}
       {lookupState === 'unauthorized' && <p role="alert" className="msg-base msg-danger">Acesso Gmail indisponível: é necessário um administrador autorizado e vinculado a uma empresa ativa.</p>}
       {error && <p role="alert" className="msg-base msg-danger">{error}</p>}
-      {success && <p role="status" className="msg-base msg-success">{success}</p>}
+      {success && <p role="status" className={`msg-base ${styles.compactNotice} msg-success`}>{success}</p>}
 
       {!email ? (
         <section className={styles.connectPanel}>
@@ -293,19 +314,19 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
             <div className={styles.accountIdentity}>
               <div className={styles.accountIcon} aria-hidden="true">G</div>
               <div className={styles.accountText}>
-                <p className={styles.eyebrow}>Conta conectada</p>
+                <p className={styles.eyebrow}>Conta conectada <span className={styles.connectedDot} aria-label="Conexão ativa" /></p>
                 <p className={styles.accountEmail} title={email}>{email}</p>
                 <span className={styles.accountNote}>Sincronização manual · conexão segura</span>
               </div>
             </div>
             <div className={styles.accountActions}>
-              <button type="button" onClick={() => void loadMessages(search, folder)} disabled={loading} aria-busy={loading} className={styles.secondaryButton}>
+              <button type="button" onClick={() => void loadMessages(search, folder)} disabled={loading} aria-busy={loading} className={`${styles.secondaryButton} ${styles.refreshButton}`}>
                 <GmailIcon name="refresh" className={`${styles.icon} ${loading ? styles.spin : ''}`} />{loading ? 'Atualizando…' : 'Atualizar'}
               </button>
-              <button type="button" onClick={() => compose ? (setCompose(false), setReplyDraft(null), setBody('')) : startCompose()} className={styles.primaryButton}>
+              <button type="button" onClick={() => compose ? (setCompose(false), setReplyDraft(null), setBody('')) : startCompose()} className={`${styles.primaryButton} ${styles.composeButton}`}>
                 <GmailIcon name="compose" className={styles.icon} />{compose ? 'Fechar editor' : 'Escrever e-mail'}
               </button>
-              <button type="button" onClick={() => setSignatureEditor(value => !value)} className={styles.secondaryButton}>
+              <button type="button" onClick={() => setSignatureEditor(value => !value)} className={`${styles.secondaryButton} ${styles.signatureButton}`}>
                 <GmailIcon name="signature" className={styles.icon} />{signatureEditor ? 'Fechar assinatura' : 'Assinatura'}
               </button>
               <button type="button" onClick={() => void disconnect()} disabled={loading} className={styles.dangerButton}>
@@ -377,44 +398,50 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
                 <p className={styles.helperText}>Texto simples com suporte a listas. O envio acontece somente quando você clicar em enviar.</p>
                 <div className={styles.composeActions}>
                   <span className={styles.counter}>{body.length.toLocaleString('pt-BR')}/100.000</span>
-                  <button type="submit" disabled={sending || !body.trim()} aria-busy={sending} className={styles.primaryButton}>{sending ? 'Enviando…' : 'Enviar e-mail'}</button>
+                <button type="submit" disabled={sending || !body.trim()} aria-busy={sending} className={`${styles.primaryButton} ${styles.sendButton}`}>{sending ? 'Enviando…' : 'Enviar e-mail'}</button>
                 </div>
               </div>
             </form>
           </section>}
 
-          <section className={styles.mailPanel} aria-label="Caixa de e-mail">
-            <nav className={styles.folderNav} role="tablist" aria-label="Pastas e marcadores do Gmail">
-              {folders.map(item => <button type="button" role="tab" aria-selected={folder === item.id} key={item.id} onClick={() => { setFolder(item.id); void loadMessages(search, item.id) }} className={`${styles.folderTab} ${folder === item.id ? styles.folderTabActive : ''}`}><GmailIcon name={item.icon} className={styles.folderIcon} />{item.label}</button>)}
-            </nav>
-            <div className={styles.mailToolbar}>
-              <form className={styles.searchForm} onSubmit={event => { event.preventDefault(); void loadMessages(search, folder) }}>
-                <label className={styles.searchLabel}>Pesquisar em {activeFolder.toLowerCase()}
-                  <span className={styles.searchInputWrap}><GmailIcon name="search" className={`${styles.icon} ${styles.searchIcon}`} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Remetente, assunto ou termos" className={styles.searchInput} /></span>
-                </label>
-                <button type="submit" disabled={loading} className={styles.secondaryButton}>Buscar</button>
-              </form>
-              <p className={styles.messageCount}>{messages.length} {messages.length === 1 ? 'mensagem nesta lista' : 'mensagens nesta lista'}</p>
-            </div>
-            <div className={styles.mailLayout} aria-busy={loading || openingMessage}>
-              <div className={styles.messageList} aria-label="Mensagens">
-                {loading && !messages.length ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Carregando mensagens…</p></div> : !messages.length ? <div className={styles.emptyState}><span className={styles.emptyIcon}><GmailIcon name="mail" className={styles.icon} /></span><p className={styles.emptyTitle}>Nenhuma mensagem encontrada</p><p className={styles.emptyText}>Tente outra busca ou atualize {activeFolder.toLowerCase()}.</p></div> : messages.map(message => <button type="button" key={message.id} onClick={() => void openMessage(message.id)} aria-pressed={selected?.id === message.id} className={`${styles.messageRow} ${selected?.id === message.id ? styles.messageRowSelected : ''}`}>
-                  <span className={styles.messageSenderLine}><span className={styles.messageSender} title={message.from}>{message.from}</span><span className={styles.messageDate}>{dateLabel(message.date)}</span></span>
-                  <span className={styles.messageSubject} title={message.subject}>{message.subject}</span>
-                  <span className={styles.messageSnippet}>{message.snippet}</span>
-                </button>)}
+          <section className={styles.mailPanel} aria-label="Central de e-mails">
+            <aside className={styles.folderSidebar}>
+              <p className={styles.folderHeading}>Pastas</p>
+              <nav className={styles.folderNav} aria-label="Pastas e marcadores do Gmail">
+                {folders.map(item => <button type="button" aria-current={folder === item.id ? 'page' : undefined} key={item.id} onClick={() => { setFolder(item.id); setSelected(null); setMobileReading(false); void loadMessages(search, item.id) }} className={`${styles.folderTab} ${folder === item.id ? styles.folderTabActive : ''}`}><GmailIcon name={item.icon} className={styles.folderIcon} /><span>{item.label}</span></button>)}
+              </nav>
+            </aside>
+            <div className={styles.mailContent}>
+              <div className={styles.mailToolbar}>
+                <form className={styles.searchForm} onSubmit={event => { event.preventDefault(); setSelected(null); setMobileReading(false); void loadMessages(search, folder) }}>
+                  <label className={styles.searchLabel}><span className={styles.srOnly}>Pesquisar em {activeFolder.toLowerCase()}</span>
+                    <span className={styles.searchInputWrap}><GmailIcon name="search" className={`${styles.icon} ${styles.searchIcon}`} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder={`Pesquisar em ${activeFolder.toLowerCase()}`} className={styles.searchInput} /></span>
+                  </label>
+                  <button type="submit" disabled={loading} className={`${styles.secondaryButton} ${styles.refreshButton}`}>Buscar</button>
+                </form>
+                <p className={styles.activeFolderLabel}>{activeFolder}</p>
               </div>
-              <article className={styles.readingPane} aria-live="polite">
-                {selected ? <div className="grid gap-4">
-                  <header className={styles.readingHeader}>
-                    <div className={styles.readingTitleLine}><h2 className={styles.readingSubject}>{selected.subject}</h2><button type="button" onClick={startReply} className={styles.secondaryButton}><GmailIcon name="reply" className={styles.icon} />Responder</button></div>
-                    <div className={styles.messageMeta}><p><strong>De:</strong> {selected.from}</p><p><strong>Para:</strong> {selected.to}</p><p>{dateLabel(selected.date)}</p></div>
-                  </header>
-                  {openingMessage ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Abrindo mensagem…</p></div> : <pre className={styles.messageBody}>{selected.body || '(A mensagem não contém texto simples exibível.)'}</pre>}
-                </div> : openingMessage ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Abrindo mensagem…</p></div> : <div className={styles.emptyState}><span className={styles.emptyIcon}><GmailIcon name="mail" className={styles.icon} /></span><p className={styles.emptyTitle}>Sua caixa de correio</p><p className={styles.emptyText}>Selecione uma mensagem à esquerda para ler.</p></div>}
-              </article>
+              <div className={`${styles.mailLayout} ${mobileReading ? styles.mobileReading : ''}`} aria-busy={loading || openingMessage}>
+                <div className={styles.messageList} aria-label="Mensagens">
+                  {loading && !messages.length ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Carregando mensagens…</p></div> : !messages.length ? <div className={styles.emptyState}><span className={styles.emptyIcon}><GmailIcon name="mail" className={styles.icon} /></span><p className={styles.emptyTitle}>Nenhuma mensagem encontrada</p><p className={styles.emptyText}>Tente outra busca ou atualize {activeFolder.toLowerCase()}.</p></div> : messages.map(message => <button type="button" key={message.id} onClick={() => void openMessage(message.id)} aria-pressed={selected?.id === message.id} className={`${styles.messageRow} ${selected?.id === message.id ? styles.messageRowSelected : ''}`}>
+                    <span className={styles.senderAvatar} aria-hidden="true">{senderInitials(message.from)}</span>
+                    <span className={styles.messageContent}><span className={styles.messageSenderLine}><span className={styles.messageSender} title={message.from}>{senderName(message.from)}</span><span className={styles.messageDate}>{dateCompact(message.date)}</span></span>
+                      <span className={styles.messageSubject} title={message.subject}>{message.subject || '(Sem assunto)'}</span>
+                      <span className={styles.messageSnippet}>{message.snippet}</span></span>
+                  </button>)}
+                </div>
+                <article className={styles.readingPane} aria-live="polite">
+                  {selected ? <div className={styles.messageReader}>
+                    <header className={styles.readingHeader}>
+                      <button type="button" className={styles.backToList} onClick={() => setMobileReading(false)}>← Voltar à lista</button>
+                      <div className={styles.readingTitleLine}><h2 className={styles.readingSubject}>{selected.subject || '(Sem assunto)'}</h2><button type="button" onClick={startReply} className={`${styles.secondaryButton} ${styles.replyButton}`}><GmailIcon name="reply" className={styles.icon} />Responder</button></div>
+                      <div className={styles.messageMeta}><div className={styles.readerSenderAvatar} aria-hidden="true">{senderInitials(selected.from)}</div><div className={styles.readerDetails}><p className={styles.readerSender}>{senderName(selected.from)}</p><p><strong>De:</strong> {selected.from}</p><p><strong>Para:</strong> {selected.to}</p></div><time className={styles.readerDate} dateTime={selected.date}>{dateLabel(selected.date)}</time></div>
+                    </header>
+                    {openingMessage ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Abrindo mensagem…</p></div> : <pre className={styles.messageBody}>{selected.body || '(A mensagem não contém texto simples exibível.)'}</pre>}
+                  </div> : openingMessage ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Abrindo mensagem…</p></div> : <div className={styles.emptyState}><span className={styles.emptyIcon}><GmailIcon name="mail" className={styles.icon} /></span><p className={styles.emptyTitle}>Selecione um e-mail</p><p className={styles.emptyText}>O conteúdo da mensagem aparecerá aqui.</p></div>}
+                </article>
+              </div>
             </div>
-            <footer className={styles.mailFooter}>A caixa de entrada é atualizada sob demanda. Os marcadores refletem as categorias do Gmail e são usados como filtros.</footer>
           </section>
           <p className={styles.helperText}>Nesta versão, a consulta é manual; ainda não há sincronização em segundo plano nem associação automática ao histórico de clientes.</p>
         </>

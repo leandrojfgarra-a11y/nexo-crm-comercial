@@ -31,7 +31,7 @@ export default async function EmailPage({ searchParams }: { searchParams: Promis
   }
 
   return <div>
-    <PageHeader eyebrow="Relacionamento · E-mail" title="Gmail no Nexo" subtitle="Consulte a caixa de entrada e envie mensagens pela conta Google conectada." />
+    <PageHeader eyebrow="Relacionamento · E-mail" title="Central de E-mails" subtitle="Gerencie a caixa de entrada e envie mensagens pela conta Google conectada." />
     <GmailWorkspace email={email} configured={configured} lookupState={lookupState} notice={query.gmail ?? ''} />
   </div>
 }
