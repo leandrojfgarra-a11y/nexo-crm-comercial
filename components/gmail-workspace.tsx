@@ -1,6 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react'
+import { getGmailConnectState } from '@/lib/gmail/connect-state.mjs'
 import styles from './gmail-workspace.module.css'
 
 type Folder = 'inbox' | 'sent' | 'starred' | 'important'
@@ -83,7 +84,7 @@ function SignaturePreview({ signature, logo }: { signature: string; logo: string
   </div>
 }
 
-export function GmailWorkspace({ email, configured, schemaReady, notice }: { email: string | null; configured: boolean; schemaReady: boolean; notice: string }) {
+export function GmailWorkspace({ email, configured, lookupState, notice }: { email: string | null; configured: boolean; lookupState: 'ready' | 'schema-unavailable' | 'lookup-failed' | 'unauthorized'; notice: string }) {
   const [messages, setMessages] = useState<MailSummary[]>([])
   const [selected, setSelected] = useState<MailDetail | null>(null)
   const [openingMessage, setOpeningMessage] = useState(false)
@@ -105,10 +106,11 @@ export function GmailWorkspace({ email, configured, schemaReady, notice }: { ema
   const signatureLogo = signatureLogoDraft ?? storedSignatureLogo
   const [logoBusy, setLogoBusy] = useState(false)
   const [signatureEditor, setSignatureEditor] = useState(false)
+  const [connectPending, setConnectPending] = useState(false)
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const logoInputRef = useRef<HTMLInputElement>(null)
 
-
+  const connectState = getGmailConnectState({ email, configured, lookupState })
 
   const loadMessages = useCallback(async (query = '', targetFolder: Folder = 'inbox') => {
     await Promise.resolve()
@@ -173,6 +175,14 @@ export function GmailWorkspace({ email, configured, schemaReady, notice }: { ema
     setReplyQuote('')
     setBody('')
     setCompose(true)
+  }
+
+  function beginGoogleConnect(event: MouseEvent<HTMLAnchorElement>) {
+    if (connectPending) {
+      event.preventDefault()
+      return
+    }
+    setConnectPending(true)
   }
 
   function startReply() {
@@ -248,8 +258,10 @@ export function GmailWorkspace({ email, configured, schemaReady, notice }: { ema
   return (
     <div className={`gmail-workspace ${styles.workspace}`}>
       {noticeText[notice] && <p role="status" className={`msg-base ${notice === 'connected' ? 'msg-success' : 'msg-warning'}`}>{noticeText[notice]}</p>}
-      {!schemaReady && <p role="alert" className="msg-base msg-warning">A estrutura segura de conexão Gmail ainda não está no banco. Revise e aplique manualmente a migration <strong>202611090001_gmail_connections.sql</strong>.</p>}
       {!configured && <p role="alert" className="msg-base msg-warning">Configure as credenciais OAuth e a chave de criptografia do Gmail no servidor antes de conectar uma conta.</p>}
+      {lookupState === 'schema-unavailable' && <p role="alert" className="msg-base msg-warning">A estrutura Gmail não foi encontrada ou está incompleta. Confirme a migration já aprovada antes de qualquer alteração no banco.</p>}
+      {lookupState === 'lookup-failed' && <p role="alert" className="msg-base msg-danger">Não foi possível verificar a conexão Gmail da empresa atual. A conexão foi bloqueada por segurança; atualize a página ou solicite suporte.</p>}
+      {lookupState === 'unauthorized' && <p role="alert" className="msg-base msg-danger">Acesso Gmail indisponível: é necessário um administrador autorizado e vinculado a uma empresa ativa.</p>}
       {error && <p role="alert" className="msg-base msg-danger">{error}</p>}
       {success && <p role="status" className="msg-base msg-success">{success}</p>}
 
@@ -261,7 +273,19 @@ export function GmailWorkspace({ email, configured, schemaReady, notice }: { ema
             <p className={styles.connectText}>A conexão usa a tela oficial do Google. O Nexo não recebe sua senha; os tokens ficam cifrados no servidor e limitados à empresa atual.</p>
             <p className={styles.connectText}>A autorização permite ler mensagens e enviar e-mails. Você pode revogá-la nesta tela ou nas configurações da sua Conta Google.</p>
           </div>
-          {configured && schemaReady && <a href="/api/gmail/connect" className={styles.primaryButton}><GmailIcon name="mail" className={styles.icon} />Conectar com Google</a>}
+          <div className={styles.connectAction}>
+            {connectState.kind === 'available' ? (
+              <a href="/api/gmail/connect" onClick={beginGoogleConnect} aria-busy={connectPending} className={`${styles.primaryButton} ${styles.connectButton}`}>
+                <GmailIcon name={connectPending ? 'refresh' : 'mail'} className={`${styles.icon} ${connectPending ? styles.spin : ''}`} />
+                {connectPending ? 'Abrindo o Google…' : 'Conectar com Google'}
+              </a>
+            ) : (
+              <button type="button" disabled aria-describedby="gmail-connect-reason" className={`${styles.primaryButton} ${styles.connectButton} ${styles.connectDisabled}`}>
+                <GmailIcon name="mail" className={styles.icon} />Conectar com Google
+              </button>
+            )}
+            {connectState.kind === 'blocked' && <p id="gmail-connect-reason" className={styles.connectReason} role="status">{connectState.reason}</p>}
+          </div>
         </section>
       ) : (
         <>
