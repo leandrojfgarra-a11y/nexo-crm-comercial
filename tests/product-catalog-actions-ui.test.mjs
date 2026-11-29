@@ -15,8 +15,7 @@ test('ações do catálogo usam ícones acessíveis e dimensões compactas', () 
   assert.match(styles, /font-size:\s*12px/)
   assert.match(styles, /:focus-visible/)
   assert.match(styles, /:disabled/)
-  assert.match(styles, /var\(--danger-bg\)/)
-  assert.match(styles, /var\(--danger-text\)/)
+  assert.match(styles, /\.actions \.deleteAction\s*\{[\s\S]*?background-color: #FEE2E2;[\s\S]*?color: #B91C1C;/)
 })
 
 test('ação de exclusão individual só aparece para item inativo e preserva confirmação/RPC segura', () => {
@@ -33,4 +32,20 @@ test('tabela de Produtos mantém ações alinhadas e adaptáveis sem remover rol
   assert.match(component, /styles\.actionsCell/)
   assert.match(styles, /flex-wrap:\s*wrap/)
   assert.match(styles, /@media \(max-width: 767px\)/)
+})
+
+test('ações de Produtos aplicam a paleta aprovada nos dois temas com seletores locais mais específicos', () => {
+  const palette = [
+    ['editAction', '#DBEAFE', '#1D4ED8', '#193451', '#93C5FD'],
+    ['deactivateAction', '#FEF3C7', '#92400E', '#3D3220', '#FBBF24'],
+    ['activateAction', '#DCFCE7', '#15803D', '#163C32', '#86EFAC'],
+    ['deleteAction', '#FEE2E2', '#B91C1C', '#43232C', '#FCA5A5'],
+  ]
+  for (const [action, lightBg, lightText, darkBg, darkText] of palette) {
+    assert.match(styles, new RegExp(`\\.actions \\.${action}\\s*\\{[\\s\\S]*?background-color: ${lightBg}\\s*;[\\s\\S]*?color: ${lightText}\\s*;`))
+    assert.match(styles, new RegExp(`:global\\(\\.dark-theme\\) \\.actions \\.${action}\\s*\\{[\\s\\S]*?background-color: ${darkBg}\\s*;[\\s\\S]*?color: ${darkText}\\s*;`))
+  }
+  assert.match(styles, /\.actions \.\w+Action:hover[^\{]*\{[\s\S]*?background-color:/)
+  assert.doesNotMatch(styles, /!important/)
+  assert.match(component, /stroke="currentColor"/)
 })
