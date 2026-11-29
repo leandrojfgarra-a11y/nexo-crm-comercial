@@ -4,6 +4,9 @@ import { createClient } from '@/lib/supabase/server'
 import { safeSearchTerm } from '@/lib/crm-validation'
 import { PageHeader, Panel, table, th, td } from '@/components/ui'
 import { LeadNegotiationButton } from '@/components/lead-negotiation-button'
+import { ConvertLeadSubmitButton } from '@/components/convert-lead-submit-button'
+import { RelationshipActionIcon } from '@/components/relationship-action-icon'
+import actionStyles from '@/components/relationship-actions.module.css'
 import { repairMojibake } from '@/lib/text-encoding'
 import { messageForLeadStatus } from '@/lib/whatsapp-messages'
 import { resolveCommercialModuleActor } from '@/lib/tenant/commercial-authorization.server'
@@ -205,10 +208,11 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
                         <td className={td}>
                           <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${lead.status === 'converted' ? 'bg-emerald-50 text-emerald-800' : lead.status === 'lost' ? 'bg-rose-50 text-rose-800' : lead.status === 'contacted' ? 'bg-blue-50 text-blue-800' : 'bg-slate-100 text-slate-700'}`}>{statusLabels[lead.status] ?? lead.status}</span>
                         </td>
-                        <td className={`${td} crm-action-group flex flex-wrap gap-1`}>
-                          {(actor.isAdministrator || lead.status !== 'converted') && <Link className="btn-base btn-secondary btn-sm" href={`/leads?edit=${lead.id}#cadastro`}>Editar</Link>}
+                        <td className={`${td} ${actionStyles.actionsCell}`}>
+                          <div className={actionStyles.actions}>
+                          {(actor.isAdministrator || lead.status !== 'converted') && <Link aria-label={`Editar lead de ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.editAction}`} href={`/leads?edit=${lead.id}#cadastro`}><RelationshipActionIcon name="edit" /><span>Editar</span></Link>}
                           {phoneForWhatsApp(person.whatsapp || person.mobile_phone || person.phone || '') ? (
-                            <a href={`https://web.whatsapp.com/send?phone=${phoneForWhatsApp(person.whatsapp || person.mobile_phone || person.phone || '')}&text=${encodeURIComponent(messageForLeadStatus(lead.status, { contactName: person.name, companyName: person.trade_name || person.name, activity: person.business_activity || person.primary_cnae, productName: lead.interest_product_id ? productNames.get(lead.interest_product_id) : null }))}`} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" className="btn-base btn-success btn-sm">WhatsApp</a>
+                            <a href={`https://web.whatsapp.com/send?phone=${phoneForWhatsApp(person.whatsapp || person.mobile_phone || person.phone || '')}&text=${encodeURIComponent(messageForLeadStatus(lead.status, { contactName: person.name, companyName: person.trade_name || person.name, activity: person.business_activity || person.primary_cnae, productName: lead.interest_product_id ? productNames.get(lead.interest_product_id) : null }))}`} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" aria-label={`Abrir WhatsApp para ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.whatsAppAction}`}><RelationshipActionIcon name="message" /><span>WhatsApp</span></a>
                           ) : (
                             <span className="text-xs text-muted" title="Cadastre um telefone com DDD">Sem telefone válido</span>
                           )}
@@ -216,9 +220,10 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
                           {lead.status !== 'converted' && (
                             <form action={convertLead} className="inline">
                               <input type="hidden" name="lead_id" value={lead.id} />
-                              <button type="submit" className="btn-base btn-ghost btn-sm">Cadastrar cliente</button>
+                              <ConvertLeadSubmitButton />
                             </form>
                           )}
+                          </div>
                         </td>
                       </tr>
                     )

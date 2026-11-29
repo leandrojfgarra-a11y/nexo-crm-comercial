@@ -7,6 +7,8 @@ import { resolveCustomerProductOptions, type CustomerProductCatalogItem } from '
 import { createCustomerPerformanceTrace } from '@/lib/customer-performance.server'
 import { CustomerExportToolbar, CustomerSelectionProvider, SelectAllCustomersOnPage, SelectCustomerRow } from '@/components/customer-selection'
 import { CustomerFilters } from '@/components/customer-filters'
+import { RelationshipActionIcon } from '@/components/relationship-action-icon'
+import actionStyles from '@/components/relationship-actions.module.css'
 import { buildCustomerSearchFilter, normalizeCustomerSearchInput } from '@/lib/customer-search'
 import styles from './customers.module.css'
 
@@ -206,10 +208,10 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
                     {displayPhone && <div><dt>Telefone</dt><dd><a href={`tel:${displayPhone.replace(/[^\d+]/g, '')}`}>{displayPhone}</a></dd></div>}
                     {person.email && <div><dt>E-mail</dt><dd><a href={`mailto:${person.email}`}>{person.email}</a></dd></div>}
                   </dl>
-                  <div className={styles.mobileCustomerActions}>
-                    <Link href={`/clientes/${customer.id}`} prefetch={false} className="btn-base btn-secondary btn-sm">Ficha 360°</Link>
-                    <Link href={`/clientes/${customer.id}/editar`} prefetch={false} className="btn-base btn-secondary btn-sm">Editar</Link>
-                    {whatsappHref && <a href={whatsappHref} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" className="btn-base btn-success btn-sm">WhatsApp</a>}
+                  <div className={`${actionStyles.actions} ${actionStyles.mobileActions}`}>
+                    <Link href={`/clientes/${customer.id}`} prefetch={false} aria-label={`Visualizar ficha de ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.viewAction}`}><RelationshipActionIcon name="view" /><span>Visualizar</span></Link>
+                    <Link href={`/clientes/${customer.id}/editar`} prefetch={false} aria-label={`Editar ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.editAction}`}><RelationshipActionIcon name="edit" /><span>Editar</span></Link>
+                    {whatsappHref && <a href={whatsappHref} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" aria-label={`Abrir WhatsApp para ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.whatsAppAction}`}><RelationshipActionIcon name="message" /><span>WhatsApp</span></a>}
                   </div>
                 </article>
               )
@@ -248,12 +250,12 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
                       <td className={td}>
                         <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusColors[customer.status] ?? statusColors.active}`}>{customer.status === 'active' ? 'Ativo' : 'Inativo'}</span>
                       </td>
-                      <td className={`${td} crm-action-group`}>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                        <Link href={`/clientes/${customer.id}`} prefetch={false} className="btn-base btn-secondary btn-sm">Visualizar</Link>
-                        <Link href={`/clientes/${customer.id}/editar`} prefetch={false} className="btn-base btn-secondary btn-sm">Editar</Link>
+                      <td className={`${td} ${actionStyles.actionsCell}`}>
+                        <div className={actionStyles.actions}>
+                        <Link href={`/clientes/${customer.id}`} prefetch={false} aria-label={`Visualizar ficha de ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.viewAction}`}><RelationshipActionIcon name="view" /><span>Visualizar</span></Link>
+                        <Link href={`/clientes/${customer.id}/editar`} prefetch={false} aria-label={`Editar ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.editAction}`}><RelationshipActionIcon name="edit" /><span>Editar</span></Link>
                         {whatsappHref ? (
-                          <a href={whatsappHref} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" className="btn-base btn-success btn-sm">WhatsApp</a>
+                          <a href={whatsappHref} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" aria-label={`Abrir WhatsApp para ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.whatsAppAction}`}><RelationshipActionIcon name="message" /><span>WhatsApp</span></a>
                         ) : (
                           <span className="text-xs text-muted" title="Cadastre um telefone com DDD">Sem telefone válido</span>
                         )}

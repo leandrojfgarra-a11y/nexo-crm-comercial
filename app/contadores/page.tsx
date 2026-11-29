@@ -8,6 +8,8 @@ import { messageForAccountantRelationship } from '@/lib/whatsapp-messages'
 import { resolveTenantContext, TenantContextError } from '@/lib/tenant/context'
 import { formatAccountantDocument } from '@/lib/accountant-documents'
 import { getAccountantPagination, parseAccountantPage, summarizeAccountantRelationships } from '@/lib/accountant-pagination.mjs'
+import { RelationshipActionIcon } from '@/components/relationship-action-icon'
+import actionStyles from '@/components/relationship-actions.module.css'
 import styles from './accountants.module.css'
 
 type Params = Promise<{ edit?: string; notice?: string; relationship?: string; page?: string }>
@@ -185,15 +187,15 @@ export default async function AccountantsPage({ searchParams }: { searchParams: 
                             <span className={`badge ${item.active ? 'badge-success' : 'badge-neutral'}`}>{item.active ? 'Ativo' : 'Inativo'}</span>
                           </td>
                           <td>
-                            <div className="crm-action-group flex flex-wrap gap-1">
-                              <Link href={`/contadores?edit=${item.id}&relationship=${relationship}#cadastro`} className="btn-base btn-secondary btn-sm">
-                                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m14 5 5 5M4 20l4.5-1 10-10a2.12 2.12 0 0 0-3-3l-10 10L4 20Z" /></svg>
-                                Editar
+                            <div className={actionStyles.actions}>
+                              <Link href={`/contadores?edit=${item.id}&relationship=${relationship}#cadastro`} aria-label={`Editar ${item.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.editAction}`}>
+                                <RelationshipActionIcon name="edit" />
+                                <span>Editar</span>
                               </Link>
                               {whatsappHref ? (
-                                <a href={whatsappHref} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" className="btn-base btn-success btn-sm">
-                                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20 11.5a8.4 8.4 0 0 1-12.4 7.4L4 20l1.1-3.4A8.5 8.5 0 1 1 20 11.5Z" /><path d="M8.5 8.5c.3 2.2 2.8 4.7 5 5l1.2-1.2 2 1c-.2 1.5-1.2 2.2-2.5 2.2-3.4-.3-6.5-3.4-6.8-6.8 0-1.3.7-2.3 2.2-2.5l1 2-1.1 1.3Z" /></svg>
-                                  Abrir WhatsApp
+                                <a href={whatsappHref} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" aria-label={`Abrir WhatsApp Web para ${item.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.whatsAppAction}`}>
+                                  <RelationshipActionIcon name="message" />
+                                  <span>WhatsApp</span>
                                 </a>
                               ) : (
                                 <span className="text-[11px] text-muted" title="Cadastre um telefone com DDD">Sem telefone válido</span>
