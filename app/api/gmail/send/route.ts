@@ -1,21 +1,12 @@
 import { loadGmailConnection, gmailFetch, jsonError } from '@/lib/gmail/server'
-import { randomUUID } from 'node:crypto'
-
-function encodeSubject(value: string) {
-  return /^[\x20-\x7E]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value, 'utf8').toString('base64')}?=`
-}
-
-function base64Url(value: string) {
-  return Buffer.from(value, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
-}
-
-function mimeBase64(value: string) {
-  return Buffer.from(value, 'utf8').toString('base64').match(/.{1,76}/g)?.join('\r\n') ?? ''
-}
+import { MAX_GMAIL_UPLOAD_BYTES, validateOutgoingAttachment } from '@/lib/gmail/attachments.mjs'
+import { buildGmailMimeMessage } from '@/lib/gmail/message-mime.mjs'
 
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!)
 }
+
+const attachmentMime: Record<string, string> = { pdf: 'application/pdf', xml: 'application/xml', zip: 'application/zip', xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', csv: 'text/csv', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
 
 function textToHtml(value: string) {
   return escapeHtml(value).replace(/\r?\n/g, '<br>')
@@ -44,57 +35,55 @@ function signatureHtml(signature: string, logo: boolean) {
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json() as { to?: string; subject?: string; text?: string; signature?: string; signatureLogo?: string; quotedText?: string; threadId?: string; inReplyTo?: string; references?: string }
-    const to = body.to?.trim() ?? ''
-    const subject = body.subject?.trim() ?? ''
-    const text = body.text?.trim() ?? ''
-    const signature = body.signature?.trim().slice(0, 2000) ?? ''
-    const quotedText = body.quotedText?.trim().slice(0, 50_000) ?? ''
+    const form = await request.formData()
+    const value = (key: string) => String(form.get(key) ?? '')
+    const to = value('to').trim()
+    const subject = value('subject').trim()
+    const text = value('text').trim()
+    const signature = value('signature').trim().slice(0, 2000)
+    const quotedText = value('quotedText').trim().slice(0, 50_000)
+    const threadId = value('threadId')
+    const body = { threadId }
+    const inReplyTo = value('inReplyTo')
+    const references = value('references')
+    const signatureLogo = value('signatureLogo')
     if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to) || to.length > 254) return jsonError('Informe um e-mail destinatário válido.')
     if (!subject || subject.length > 998) return jsonError('Informe um assunto com até 998 caracteres.')
     if (!text || text.length > 100_000) return jsonError('Escreva a mensagem (máximo de 100.000 caracteres).')
     if (body.threadId && !/^[a-zA-Z0-9_-]{1,200}$/.test(body.threadId)) return jsonError('Conversa Gmail inválida.')
 
     let logo: { mime: string; extension: string; bytes: Buffer } | null = null
-    if (body.signatureLogo) {
-      const match = body.signatureLogo.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/)
+    if (signatureLogo) {
+      const match = signatureLogo.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/)
       if (!match) return jsonError('A logomarca da assinatura está em um formato inválido.')
       const bytes = Buffer.from(match[2], 'base64')
       if (!bytes.length || bytes.length > 350_000) return jsonError('A logomarca da assinatura deve ter até 350 KB após a otimização.')
       logo = { mime: `image/${match[1]}`, extension: match[1] === 'jpeg' ? 'jpg' : match[1], bytes }
     }
 
+    const uploads = form.getAll('attachments').filter((entry): entry is File => entry instanceof File)
+    const files: Array<{ name: string; bytes: Buffer; mime: string }> = []
+    let totalBytes = 0
+    for (const file of uploads) {
+      const validation = validateOutgoingAttachment(file)
+      if (validation.error) return jsonError(validation.error)
+      const safeName = validation.filename
+      const extension = validation.extension
+      if (!safeName || !extension || !attachmentMime[extension]) return jsonError('Formato de anexo não reconhecido.')
+      totalBytes += file.size
+      if (totalBytes > MAX_GMAIL_UPLOAD_BYTES) return jsonError('Os anexos juntos devem ter no máximo 3 MiB.')
+      const bytes = Buffer.from(await file.arrayBuffer())
+      if (bytes.length !== file.size) return jsonError('Não foi possível ler um dos arquivos selecionados.')
+      files.push({ name: safeName, bytes, mime: attachmentMime[extension] })
+    }
+
     const context = await loadGmailConnection()
     if (!context.connection) return jsonError('Conecte uma conta Gmail antes de enviar mensagens.', 409)
     const plainText = [text, signature ? `--\n${signature}` : '', quotedText ? `\n\n${quotedText}` : ''].filter(Boolean).join('\n\n')
     const htmlBody = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#26364b">${textToHtml(text)}${signature ? signatureHtml(signature, Boolean(logo)) : ''}${quotedText ? `<div style="margin-top:20px;border-left:3px solid #cbd5e1;padding-left:12px;color:#64748b">${textToHtml(quotedText)}</div>` : ''}</div>`
-    const altBoundary = `nexo-alt-${randomUUID()}`
-    const relatedBoundary = `nexo-related-${randomUUID()}`
-    const messageParts = [
-      `From: ${context.connection.email}`,
-      `To: ${to}`,
-      `Subject: ${encodeSubject(subject)}`,
-      ...(body.inReplyTo ? [`In-Reply-To: ${body.inReplyTo.replace(/[\r\n]/g, '').slice(0, 998)}`] : []),
-      ...(body.references ? [`References: ${body.references.replace(/[\r\n]/g, '').slice(0, 2000)}`] : []),
-      'MIME-Version: 1.0',
-      `Content-Type: multipart/related; boundary="${relatedBoundary}"`,
-      '',
-      `--${relatedBoundary}`,
-      `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
-      '',
-      `--${altBoundary}`,
-      'Content-Type: text/plain; charset=UTF-8',
-      'Content-Transfer-Encoding: base64', '', mimeBase64(plainText),
-      `--${altBoundary}`,
-      'Content-Type: text/html; charset=UTF-8',
-      'Content-Transfer-Encoding: base64', '', mimeBase64(htmlBody),
-      `--${altBoundary}--`,
-      ...(logo ? [`--${relatedBoundary}`, `Content-Type: ${logo.mime}; name="garra-signature.${logo.extension}"`, 'Content-Transfer-Encoding: base64', 'Content-ID: <nexo-signature-logo>', `Content-Disposition: inline; filename="garra-signature.${logo.extension}"`, '', logo.bytes.toString('base64').match(/.{1,76}/g)?.join('\r\n') ?? ''] : []),
-      `--${relatedBoundary}--`,
-    ]
-    const raw = messageParts.join('\r\n')
+    const raw = buildGmailMimeMessage({ from: context.connection.email, to, subject, plainText, htmlBody, logo, files, inReplyTo, references })
     await gmailFetch(context, 'messages/send', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw: base64Url(raw), ...(body.threadId ? { threadId: body.threadId } : {}) }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw, ...(threadId ? { threadId } : {}) }),
     })
     return Response.json({ ok: true, message: 'E-mail enviado pelo Gmail.' }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {

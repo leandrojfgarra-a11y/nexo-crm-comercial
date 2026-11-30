@@ -9,7 +9,10 @@ import {
   createPageLedger,
   getAvatarColor,
   getAvatarContact,
+  getGmailCategory,
+  hasAttachmentPart,
   getKnownPage,
+  gmailMessageSummaryFields,
   mapWithConcurrency,
   normalizePageSize,
   recordPageResponse,
@@ -28,6 +31,8 @@ function createHarness({ total = 30, unavailableLabels = [], failList = false, f
     to: 'CRM <crm@example.test>',
     subject: `Proposta ${index}`,
     date: new Date(Date.UTC(2026, 0, 1 + (index % 27))).toUTCString(),
+    hasAttachments: index % 2 === 0,
+    category: ['primary', 'social', 'promotions', 'updates', 'forums'][index % 5],
   }))
   const requests = []
   let activeMetadata = 0
@@ -62,7 +67,7 @@ function createHarness({ total = 30, unavailableLabels = [], failList = false, f
       if (failMetadata) throw new Error('simulated metadata failure')
       const id = decodeURIComponent(path.split('/')[1].split('?')[0])
       const item = records.find(record => record.id === id)
-      return { id, threadId: item.threadId, snippet: item.snippet, internalDate: String(Date.parse(item.date)), payload: { headers: [
+      return { id, threadId: item.threadId, snippet: item.snippet, internalDate: String(Date.parse(item.date)), labelIds: [`CATEGORY_${item.category.toUpperCase() === 'PRIMARY' ? 'PERSONAL' : item.category.toUpperCase()}`], payload: { parts: item.hasAttachments ? [{ filename: 'contrato.pdf', mimeType: 'application/pdf', body: { attachmentId: 'fake-attachment-id' } }] : [{ mimeType: 'text/plain', body: { data: 'omitted-by-field-mask' } }], headers: [
         { name: 'From', value: item.from }, { name: 'To', value: item.to }, { name: 'Subject', value: item.subject }, { name: 'Date', value: item.date },
       ] } }
     }
@@ -138,6 +143,23 @@ test('Gmail query builder supports sender, recipient, subject, attachments, date
   assert.match(buildGmailQuery({ period: '90d' }).query, /newer_than:90d/)
   assert.equal(buildGmailQuery({ period: 'custom', after: '2026-02-01', before: '2026-02-03' }).query.includes('after:2026/02/01 before:2026/02/04'), true)
   assert.ok(buildGmailQuery({ period: 'custom', after: '', before: '' }).error)
+  assert.equal(buildGmailQuery({ category: 'promotions', q: 'cliente' }).query, 'in:inbox category:promotions cliente')
+  assert.ok(buildGmailQuery({ category: 'unknown' }).error)
+})
+
+test('attachment summaries and categories use Gmail metadata without returning message or attachment bodies', async () => {
+  assert.equal(hasAttachmentPart({ parts: [{ parts: [{ filename: 'proposal.pdf' }] }] }), true)
+  assert.equal(hasAttachmentPart({ parts: [{ mimeType: 'text/plain', body: { data: 'private body' } }] }), false)
+  assert.equal(getGmailCategory(['INBOX', 'CATEGORY_SOCIAL']), 'social')
+  assert.equal(getGmailCategory(['INBOX']), null)
+  assert.doesNotMatch(gmailMessageSummaryFields, /body\(data\)/)
+  const { handler, requests } = createHarness({ total: 2 })
+  const { body } = await readJson(await handler(new Request('https://crm.test/api/gmail/messages?pageSize=10')))
+  assert.equal(body.messages[0].hasAttachments, true)
+  assert.equal(body.messages[1].hasAttachments, false)
+  assert.equal(body.messages[0].category, 'primary')
+  assert.equal(body.messages[1].category, 'social')
+  assert.ok(requests.filter(path => path.startsWith('messages/')).every(path => path.includes('format=full') && path.includes('fields=') && !path.includes('body%28data%29')))
 })
 
 test('all-mail and spam map to Gmail system searches and all-mail excludes spam and trash', () => {
@@ -188,15 +210,15 @@ test('pagination continues through more than 100 messages only with Gmail page t
 
 test('page size changes are bounded and search filters remain on later pages', async () => {
   const { handler, requests } = createHarness({ total: 60 })
-  const first = new URLSearchParams({ pageSize: '25', q: 'cliente@example.test', field: 'to', period: '90d', folder: 'all' })
+  const first = new URLSearchParams({ pageSize: '25', q: 'cliente@example.test', field: 'to', period: '90d', folder: 'all', category: 'social' })
   const firstResult = await readJson(await handler(new Request(`https://crm.test/api/gmail/messages?${first}`)))
   assert.equal(firstResult.body.messages.length, 25)
-  const next = new URLSearchParams({ pageSize: '25', q: 'cliente@example.test', field: 'to', period: '90d', folder: 'all', pageToken: firstResult.body.nextPageToken })
+  const next = new URLSearchParams({ pageSize: '25', q: 'cliente@example.test', field: 'to', period: '90d', folder: 'all', category: 'social', pageToken: firstResult.body.nextPageToken })
   const nextResult = await readJson(await handler(new Request(`https://crm.test/api/gmail/messages?${next}`)))
   assert.equal(nextResult.body.messages.length, 25)
   assert.equal(normalizePageSize('100'), 100)
   const listQueries = requests.filter(path => path.startsWith('messages?'))
-  assert.ok(listQueries.every(path => path.includes('maxResults=25') && path.includes('to%3A%28cliente%40example.test%29') && path.includes('newer_than%3A90d')))
+  assert.ok(listQueries.every(path => path.includes('maxResults=25') && path.includes('to%3A%28cliente%40example.test%29') && path.includes('newer_than%3A90d') && !path.includes('category%3Asocial')))
 })
 
 test('page ledger exposes only known Gmail token pages and resets when page size changes', () => {

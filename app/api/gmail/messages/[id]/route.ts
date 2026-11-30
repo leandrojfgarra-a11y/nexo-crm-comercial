@@ -1,4 +1,5 @@
 import { loadGmailConnection, gmailFetch, getHeader, extractPlainText, jsonError } from '@/lib/gmail/server'
+import { collectGmailAttachments, isSafeAttachmentPreview } from '@/lib/gmail/attachments.mjs'
 
 type GmailMessage = {
   id: string; threadId: string; snippet?: string; internalDate?: string
@@ -19,6 +20,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       rfcMessageId: getHeader(message.payload?.headers, 'Message-ID'),
       references: getHeader(message.payload?.headers, 'References'),
       body: extractPlainText(message.payload),
+      attachments: collectGmailAttachments(message.payload).map(file => ({ ...file, previewable: isSafeAttachmentPreview(file) })),
     } }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     return jsonError(error instanceof Error ? error.message : 'Não foi possível abrir esta mensagem.', 502)
