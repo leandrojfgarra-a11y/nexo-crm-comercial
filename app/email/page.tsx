@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { GmailWorkspace } from '@/components/gmail-workspace'
 import { getGmailContext, getGmailOAuthConfig } from '@/lib/gmail/server'
 import { TenantContextError } from '@/lib/tenant/context'
@@ -6,12 +7,13 @@ export default async function EmailPage({ searchParams }: { searchParams: Promis
   const query = await searchParams
   const configured = getGmailOAuthConfig().configured
   let email: string | null = null
+  let cacheIdentity = ''
   let lookupState: 'ready' | 'schema-unavailable' | 'lookup-failed' | 'unauthorized' = 'ready'
 
   try {
     const context = await getGmailContext()
     const result = await context.supabase.from('gmail_connections')
-      .select('email')
+      .select('id,email')
       .eq('company_id', context.companyId)
       .maybeSingle()
 
@@ -21,6 +23,7 @@ export default async function EmailPage({ searchParams }: { searchParams: Promis
         : 'lookup-failed'
     } else {
       email = result.data?.email ?? null
+      if (result.data?.id && email) cacheIdentity = createHash('sha256').update(`${context.user.id}:${context.companyId}:${result.data.id}:${email}`).digest('hex')
     }
   } catch (error) {
     const deniedCodes = ['unauthenticated', 'unauthorized', 'membership_missing', 'company_unavailable']
@@ -29,5 +32,5 @@ export default async function EmailPage({ searchParams }: { searchParams: Promis
       : 'lookup-failed'
   }
 
-  return <GmailWorkspace email={email} configured={configured} lookupState={lookupState} notice={query.gmail ?? ''} />
+  return <GmailWorkspace email={email} cacheIdentity={cacheIdentity} configured={configured} lookupState={lookupState} notice={query.gmail ?? ''} />
 }

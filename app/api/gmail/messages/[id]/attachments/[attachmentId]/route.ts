@@ -12,7 +12,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     if (!context.connection || context.connection.company_id !== context.companyId) return jsonError('Conexão Gmail indisponível para a empresa atual.', 403)
 
     const query = new URLSearchParams({ format: 'full', fields: gmailAttachmentMetadataFields })
-    const message = await gmailFetch<GmailMessage>(context, `messages/${encodeURIComponent(id)}?${query}`)
+    const message = await gmailFetch<GmailMessage>(context, `messages/${encodeURIComponent(id)}?${query}`, { signal: request.signal })
     if (message.id !== id) return jsonError('Mensagem não encontrada.', 404)
     const reference = decodeAttachmentRef(attachmentId)!
     if (reference.messageId && reference.messageId !== id) return jsonError('Referência do anexo não pertence a esta mensagem.', 404)
@@ -24,12 +24,12 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     if (Number.isFinite(resolved.part.body?.size) && resolved.part.body.size > MAX_GMAIL_DOWNLOAD_BYTES) return jsonError('Este anexo excede o limite de 4 MiB da transferência segura atual.', 413)
     let attachment: GmailAttachment
     if (resolved.attachmentId) {
-      attachment = await gmailFetch<GmailAttachment>(context, `messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(resolved.attachmentId)}`)
+      attachment = await gmailFetch<GmailAttachment>(context, `messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(resolved.attachmentId)}?fields=size,data`, { signal: request.signal })
     } else {
       let inlineData = resolved.inlineData
       let inlineSize = resolved.part.body?.size
       if (!inlineData) {
-        const content = await gmailFetch<GmailMessage>(context, `messages/${encodeURIComponent(id)}?format=full&fields=${encodeURIComponent(gmailAttachmentContentFields)}`)
+        const content = await gmailFetch<GmailMessage>(context, `messages/${encodeURIComponent(id)}?format=full&fields=${encodeURIComponent(gmailAttachmentContentFields)}`, { signal: request.signal })
         if (content.id !== id) return jsonError('Mensagem não encontrada.', 404)
         const contentPart = resolveGmailAttachment(content.payload, reference, id)
         if (!contentPart || contentPart.attachmentId || !contentPart.inlineData) return jsonError('O Gmail não retornou o conteúdo do anexo.', 502)
@@ -59,6 +59,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       'Referrer-Policy': 'no-referrer',
     } })
   } catch (error) {
+    if (request.signal.aborted) return new Response(null, { status: 499, headers: { 'Cache-Control': 'private, no-store, max-age=0' } })
     return jsonError(error instanceof Error ? error.message : 'Não foi possível recuperar o anexo.', 502)
   }
 }

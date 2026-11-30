@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import { getGmailConnectState } from '@/lib/gmail/connect-state.mjs'
 import { createDebouncedTask, createLatestRequestGate, createPageLedger, getAvatarColor, getAvatarContact, getKnownPage, recordPageResponse, resetPageLedger } from '@/lib/gmail/message-list.mjs'
+import { createGmailSessionCache, gmailMessageCacheKey, gmailPageCacheKey } from '@/lib/gmail/session-cache.mjs'
 import { formatAttachmentBytes, MAX_GMAIL_UPLOAD_BYTES, validateOutgoingAttachment } from '@/lib/gmail/attachments.mjs'
 import { buildForwardedQuote, getForwardSubject } from '@/lib/gmail/forwarding.mjs'
 import styles from './gmail-workspace.module.css'
@@ -184,7 +185,7 @@ function SignaturePreview({ signature, logo }: { signature: string; logo: string
   </div>
 }
 
-export function GmailWorkspace({ email, configured, lookupState, notice }: { email: string | null; configured: boolean; lookupState: 'ready' | 'schema-unavailable' | 'lookup-failed' | 'unauthorized'; notice: string }) {
+export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, notice }: { email: string | null; cacheIdentity: string; configured: boolean; lookupState: 'ready' | 'schema-unavailable' | 'lookup-failed' | 'unauthorized'; notice: string }) {
   const [messages, setMessages] = useState<MailSummary[]>([])
   const [selected, setSelected] = useState<MailDetail | null>(null)
   const [openingMessage, setOpeningMessage] = useState(false)
@@ -199,6 +200,10 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   const [pageLedger, setPageLedger] = useState<PageLedger>(() => createPageLedger(10))
   const [loading, setLoading] = useState(false)
   const [countsLoading, setCountsLoading] = useState(false)
+  const [initialListSettled, setInitialListSettled] = useState(false)
+  const [settledListScope, setSettledListScope] = useState('')
+  const [messageListDataKey, setMessageListDataKey] = useState('')
+  const [messageRefreshing, setMessageRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [compose, setCompose] = useState(false)
@@ -233,18 +238,49 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   const previewRequestRef = useRef(0)
   const forwardAttachmentAbortRef = useRef<AbortController | null>(null)
   const listRequestGate = useRef(createLatestRequestGate())
+  const countsRequestGate = useRef(createLatestRequestGate())
   const listAbort = useRef<AbortController | null>(null)
+  const detailRequestGate = useRef(createLatestRequestGate())
+  const detailAbort = useRef<AbortController | null>(null)
+  const countsAbort = useRef<AbortController | null>(null)
+  const pagesCache = useRef(createGmailSessionCache())
+  const detailsCache = useRef(createGmailSessionCache())
+  const countsCache = useRef(createGmailSessionCache())
+  const cacheScopeRef = useRef(cacheIdentity || email || '')
   const queryRef = useRef<MailQuery>({ query: '', folder: 'inbox', field: 'all', period: 'any', after: '', before: '', category: 'primary', pageSize: 10 })
   queryRef.current = { query: search, folder, field: searchField, period: searchPeriod, after: customAfter, before: customBefore, category, pageSize: pageLedger.pageSize }
+  const visiblePageKey = gmailPageCacheKey(cacheIdentity || email || '', {
+    ...queryRef.current,
+    pageIndex: pageLedger.pageIndex,
+    pageToken: pageLedger.tokens[pageLedger.pageIndex] ?? null,
+  })
+  const visiblePageIsCurrent = messageListDataKey === visiblePageKey
 
   const connectState = getGmailConnectState({ email, configured, lookupState })
 
-  const loadMessages = useCallback(async (options: LoadOptions) => {
+  function invalidateGmailSessionCaches() {
+    pagesCache.current.clear()
+    detailsCache.current.clear()
+    countsCache.current.clear()
+  }
+
+  const loadMessages = useCallback(async (options: LoadOptions, { force = false }: { force?: boolean } = {}) => {
     const requestId = listRequestGate.current.begin()
     listAbort.current?.abort()
+    detailAbort.current?.abort()
+    detailRequestGate.current.invalidate()
     const controller = new AbortController()
     listAbort.current = controller
-    setLoading(true); setError(''); setSelected(null); setMobileReading(false)
+    const key = gmailPageCacheKey(cacheIdentity || email || '', options)
+    const cached = force ? null : pagesCache.current.get(key) as { messages: MailSummary[]; nextPageToken: string | null; totalEstimate: number | null } | null
+    if (force) pagesCache.current.delete(key)
+    if (cached) {
+      setMessages(cached.messages)
+      setMessageListDataKey(key)
+      setPageLedger(current => recordPageResponse(current.pageSize === options.pageSize ? current : createPageLedger(options.pageSize), options.pageIndex, cached))
+    }
+    setMessageRefreshing(Boolean(cached))
+    setLoading(true); setError(''); setSelected(null); setMobileReading(false); setOpeningMessage(false)
     try {
       const params = new URLSearchParams({ q: options.query, folder: options.folder, field: options.field, period: options.period, category: options.category, pageSize: String(options.pageSize) })
       if (options.after) params.set('after', options.after)
@@ -254,30 +290,57 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
       const data = await response.json() as { ok?: boolean; error?: string; messages?: MailSummary[]; nextPageToken?: string | null; totalEstimate?: number | null }
       if (!response.ok || !data.ok) throw new Error(data.error || 'Não foi possível carregar os e-mails.')
       if (!listRequestGate.current.isCurrent(requestId)) return
-      setMessages(data.messages ?? [])
-      setPageLedger(current => recordPageResponse({ ...current, pageSize: options.pageSize }, options.pageIndex, { nextPageToken: data.nextPageToken, totalEstimate: data.totalEstimate }))
+      const entry = { messages: data.messages ?? [], nextPageToken: data.nextPageToken ?? null, totalEstimate: data.totalEstimate ?? null }
+      pagesCache.current.set(key, entry, 30_000)
+      setMessages(entry.messages)
+      setMessageListDataKey(key)
+      setPageLedger(current => recordPageResponse(current.pageSize === options.pageSize ? current : createPageLedger(options.pageSize), options.pageIndex, entry))
     } catch (cause) {
       if (controller.signal.aborted || !listRequestGate.current.isCurrent(requestId)) return
       setError(cause instanceof Error ? cause.message : 'Falha ao carregar e-mails.')
     } finally {
-      if (listRequestGate.current.isCurrent(requestId)) setLoading(false)
+      if (listRequestGate.current.isCurrent(requestId)) { setLoading(false); setMessageRefreshing(false) }
     }
-  }, [])
-
-  function firstPage(overrides: Partial<MailQuery> = {}) {
+  }, [cacheIdentity, email])
+  function firstPage(overrides: Partial<MailQuery> = {}, force = false) {
     debouncedSearch.cancel()
     const options: LoadOptions = { ...queryRef.current, ...overrides, pageIndex: 0, pageToken: null }
     setPageLedger(createPageLedger(options.pageSize))
     setSelected(null); setMobileReading(false)
-    void loadMessages(options)
+    void loadMessages(options, { force })
   }
 
   const debouncedSearch = useMemo(() => createDebouncedTask((query: string) => firstPage({ query }), 500), [loadMessages])
 
+  const loadCounts = useCallback(async (force = false) => {
+    const requestId = countsRequestGate.current.begin()
+    countsAbort.current?.abort()
+    const controller = new AbortController()
+    countsAbort.current = controller
+    const key = JSON.stringify([cacheIdentity || email || '', 'folder-counts'])
+    const cached = force ? null : countsCache.current.get(key) as FolderCounts | null
+    if (force) countsCache.current.delete(key)
+    if (cached) setFolderCounts(cached)
+    setCountsLoading(true)
+    try {
+      const response = await fetch('/api/gmail/messages?counts=1', { cache: 'no-store', signal: controller.signal })
+      const data = await response.json() as { ok?: boolean; counts?: FolderCounts }
+      if (!response.ok || !data.ok || !data.counts || !countsRequestGate.current.isCurrent(requestId)) return
+      countsCache.current.set(key, data.counts, 15_000)
+      setFolderCounts(data.counts)
+    } catch { /* unavailable counts stay hidden */ }
+    finally { if (countsRequestGate.current.isCurrent(requestId)) setCountsLoading(false) }
+  }, [cacheIdentity, email])
+
   useEffect(() => {
     if (!email) return
+    let active = true
+    const scope = cacheIdentity || email || ''
+    setInitialListSettled(false)
     void loadMessages({ query: '', folder: 'inbox', field: 'all', period: 'any', after: '', before: '', category: 'primary', pageSize: 10, pageIndex: 0, pageToken: null })
-  }, [email, loadMessages])
+      .finally(() => { if (active) { setSettledListScope(scope); setInitialListSettled(true) } })
+    return () => { active = false }
+  }, [email, cacheIdentity, loadMessages])
 
   useEffect(() => {
     if (!email || !search) return
@@ -287,22 +350,46 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
 
   useEffect(() => () => {
     listAbort.current?.abort()
+    detailAbort.current?.abort()
+    countsAbort.current?.abort()
     listRequestGate.current.invalidate()
+    detailRequestGate.current.invalidate()
+    countsRequestGate.current.invalidate()
     debouncedSearch.dispose()
   }, [debouncedSearch])
 
   useEffect(() => {
-    if (!email) return
-    const controller = new AbortController()
+    if (!email || !initialListSettled || settledListScope !== (cacheIdentity || email || '')) return
     let active = true
-    setCountsLoading(true)
-    void fetch('/api/gmail/messages?counts=1', { cache: 'no-store', signal: controller.signal })
-      .then(response => response.json())
-      .then(data => { if (active && data.ok && data.counts) setFolderCounts(data.counts as FolderCounts) })
-      .catch(() => { /* unavailable counts stay hidden */ })
-      .finally(() => { if (active) setCountsLoading(false) })
-    return () => { active = false; controller.abort() }
-  }, [email])
+    let idleId: number | undefined
+    let timer: number | undefined
+    const load = () => { if (active) void loadCounts() }
+    const requestIdle = (window as Window & { requestIdleCallback?: (callback: IdleRequestCallback, options?: IdleRequestOptions) => number }).requestIdleCallback
+    const cancelIdle = (window as Window & { cancelIdleCallback?: (handle: number) => void }).cancelIdleCallback
+    if (typeof requestIdle === 'function') idleId = requestIdle(load, { timeout: 500 })
+    else timer = window.setTimeout(load, 120)
+    return () => {
+      active = false
+      if (idleId !== undefined) cancelIdle?.(idleId)
+      if (timer !== undefined) window.clearTimeout(timer)
+      countsAbort.current?.abort()
+      countsRequestGate.current.invalidate()
+    }
+  }, [email, cacheIdentity, initialListSettled, settledListScope, loadCounts])
+
+  useEffect(() => {
+    const nextScope = cacheIdentity || email || ''
+    if (cacheScopeRef.current === nextScope) return
+    cacheScopeRef.current = nextScope
+    listAbort.current?.abort()
+    detailAbort.current?.abort()
+    countsAbort.current?.abort()
+    listRequestGate.current.invalidate()
+    detailRequestGate.current.invalidate()
+    countsRequestGate.current.invalidate()
+    pagesCache.current.clear(); detailsCache.current.clear(); countsCache.current.clear()
+    setMessages([]); setSelected(null); setFolderCounts({}); setMessageListDataKey('')
+  }, [cacheIdentity, email])
 
   useEffect(() => {
     if (!success) return
@@ -364,18 +451,31 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   }
 
   async function openMessage(id: string) {
-    setError(''); setSelected(null)
+    const requestId = detailRequestGate.current.begin()
+    detailAbort.current?.abort()
+    const controller = new AbortController()
+    detailAbort.current = controller
+    const key = gmailMessageCacheKey(cacheIdentity || email || '', id)
+    const cached = detailsCache.current.get(key) as MailDetail | null
+    setError('')
     setMobileReading(true)
-    setOpeningMessage(true)
+    if (cached) { setSelected(cached); setOpeningMessage(false); setMessageRefreshing(true) }
+    else { setSelected(null); setOpeningMessage(true); setMessageRefreshing(false) }
     try {
-      const response = await fetch(`/api/gmail/messages/${encodeURIComponent(id)}`, { cache: 'no-store' })
+      const response = await fetch(`/api/gmail/messages/${encodeURIComponent(id)}`, { cache: 'no-store', signal: controller.signal })
       const data = await response.json() as { ok?: boolean; error?: string; message?: MailDetail }
       if (!response.ok || !data.ok || !data.message) throw new Error(data.error || 'Não foi possível abrir esta mensagem.')
+      if (!detailRequestGate.current.isCurrent(requestId)) return
+      detailsCache.current.set(key, data.message, 60_000)
       setSelected(data.message)
-    } catch (cause) { setMobileReading(false); setError(cause instanceof Error ? cause.message : 'Falha ao abrir e-mail.') }
-    finally { setOpeningMessage(false) }
+    } catch (cause) {
+      if (controller.signal.aborted || !detailRequestGate.current.isCurrent(requestId)) return
+      if (!cached) setMobileReading(false)
+      setError(cause instanceof Error ? cause.message : 'Falha ao abrir e-mail.')
+    } finally {
+      if (detailRequestGate.current.isCurrent(requestId)) { setOpeningMessage(false); setMessageRefreshing(false) }
+    }
   }
-
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setSending(true); setError(''); setSuccess('')
     const formElement = event.currentTarget
@@ -388,7 +488,9 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
       const data = await response.json() as { ok?: boolean; error?: string; message?: string }
       if (!response.ok || !data.ok) throw new Error(data.error || 'Não foi possível enviar o e-mail.')
       setSuccess(data.message || 'E-mail enviado.'); setCompose(false); setComposeMode('new'); setReplyDraft(null); setReplyQuote(''); setForwardSubject(''); setBody(''); setAttachments([]); setEditorDirty(false); setForwardAttachmentError(''); formElement.reset()
-      if (folder === 'sent') firstPage({ folder: 'sent' })
+      invalidateGmailSessionCaches()
+      void loadCounts(true)
+      if (folder === 'sent') firstPage({ folder: 'sent' }, true)
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Falha ao enviar e-mail.') }
     finally { setSending(false) }
   }
@@ -400,6 +502,8 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
       const response = await fetch('/api/gmail/disconnect', { method: 'POST' })
       const data = await response.json() as { ok?: boolean; error?: string }
       if (!response.ok || !data.ok) throw new Error(data.error || 'Não foi possível desconectar.')
+      invalidateGmailSessionCaches()
+      listAbort.current?.abort(); detailAbort.current?.abort(); countsAbort.current?.abort()
       window.location.reload()
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Falha ao desconectar.') }
     finally { setLoading(false) }
@@ -670,7 +774,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
             </div>
           </div>
           <div className={styles.accountActions}>
-            <button type="button" onClick={() => { firstPage(); void fetch('/api/gmail/messages?counts=1', { cache: 'no-store' }).then(response => response.json()).then(data => { if (data.ok) setFolderCounts(data.counts ?? {}) }).catch(() => {}) }} disabled={loading} aria-busy={loading} className={`${styles.secondaryButton} ${styles.refreshButton}`}>
+            <button type="button" onClick={() => { invalidateGmailSessionCaches(); firstPage({}, true); void loadCounts(true) }} disabled={loading} aria-busy={loading} className={`${styles.secondaryButton} ${styles.refreshButton}`}>
               <GmailIcon name="refresh" className={`${styles.icon} ${loading ? styles.spin : ''}`} />{loading ? 'Atualizando…' : 'Atualizar'}
             </button>
             <button type="button" onClick={() => setSignatureEditor(value => !value)} className={`${styles.secondaryButton} ${styles.signatureButton}`}>
@@ -835,11 +939,12 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
               </div>
               <div className={`${styles.mailLayout} ${mobileReading ? styles.mobileReading : ''}`} aria-busy={loading || openingMessage}>
                 <div className={styles.messageList} aria-label="Mensagens">
+                  {messageRefreshing && <span className={styles.loadingHint} role="status" aria-live="polite"><GmailIcon name="refresh" className={`${styles.icon} ${styles.spin}`} /> Atualizando</span>}
                   <div className={styles.messageRows}>
                     {!messages.length ? <div className={styles.emptyState}>{loading ? <span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span> : <span className={styles.emptyIcon}><GmailIcon name="mail" className={styles.icon} /></span>}<p className={styles.emptyTitle}>{loading ? 'Carregando mensagens…' : 'Nenhuma mensagem encontrada'}</p><p className={styles.emptyText}>{loading ? 'Consultando a pesquisa no Gmail.' : `Tente outra busca ou atualize ${activeFolder.toLowerCase()}.`}</p></div> : messages.map(message => {
                       const contact = folder === 'sent' ? message.to : message.from
                       const avatarClass = senderAvatarClass(getAvatarContact(message, folder))
-                      return <button type="button" key={message.id} onClick={() => void openMessage(message.id)} aria-pressed={selected?.id === message.id} className={`${styles.messageRow} ${selected?.id === message.id ? styles.messageRowSelected : ''}`}>
+                      return <button type="button" key={message.id} disabled={!visiblePageIsCurrent} onClick={() => void openMessage(message.id)} aria-pressed={selected?.id === message.id} className={`${styles.messageRow} ${selected?.id === message.id ? styles.messageRowSelected : ''}`}>
                         <span className={`${styles.senderAvatar} ${avatarClass}`} aria-hidden="true">{senderInitials(contact)}</span>
                         <span className={styles.messageContent}><span className={styles.messageSenderLine}><span className={styles.messageSender} title={contact}>{senderName(contact)}</span><span className={styles.messageDate}>{dateCompact(message.date)}</span></span>
                           <span className={styles.messageSubjectLine}><span className={styles.messageSubject} title={message.subject}>{message.subject || '(Sem assunto)'}</span>{message.hasAttachments && <span className={styles.attachmentIndicator} aria-label="Contém anexos" title="Contém anexos"><GmailIcon name="attachment" className={styles.icon} />{(message.attachmentCount ?? 0) > 0 && <span>{message.attachmentCount}</span>}</span>}</span>

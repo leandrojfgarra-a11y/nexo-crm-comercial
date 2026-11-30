@@ -76,7 +76,7 @@ function createHarness({ total = 30, unavailableLabels = [], failList = false, f
       maxLabels = Math.max(maxLabels, activeLabels)
       await new Promise(resolve => setTimeout(resolve, 1))
       activeLabels -= 1
-      const id = path.split('/')[1]
+      const id = path.split('/')[1].split('?')[0]
       if (unavailableLabels.includes(id)) throw new Error('label unavailable')
       return labels[id]
     }
@@ -189,6 +189,81 @@ test('real Gmail page tokens return 30 messages in three pages of 10', async () 
   assert.ok(maxMetadata <= 4)
 })
 
+test('batched metadata queries reduce HTTP calls and preserve Gmail list order', async () => {
+  const records = Array.from({ length: 55 }, (_, index) => ({ id: `batch-${index}`, threadId: `thread-${index}` }))
+  const requestLog = []
+  const handler = createGmailMessagesHandler({
+    loadConnection: async () => ({ connection: { company_id: 'company-a' } }),
+    gmailFetch: async (_context, path) => {
+      requestLog.push(`single:${path}`)
+      if (!path.startsWith('messages?')) throw new Error('metadata should use the batch transport')
+      const params = new URLSearchParams(path.slice(path.indexOf('?') + 1))
+      return { messages: records.slice(0, Number(params.get('maxResults'))).map(({ id, threadId }) => ({ id, threadId })), resultSizeEstimate: records.length }
+    },
+    gmailBatchFetch: async (_context, requests) => {
+      requestLog.push(`batch:${requests.length}`)
+      return requests.map(request => {
+        const index = Number(request.id)
+        return { status: 200, ok: true, data: { id: records[index].id, threadId: records[index].threadId, payload: { headers: [
+          { name: 'From', value: `contact${index}@example.test` }, { name: 'Subject', value: `Subject ${index}` },
+        ] } } }
+      })
+    },
+    getHeader: header,
+    jsonError: (message, status = 400) => Response.json({ ok: false, error: message }, { status }),
+  })
+  const response = await readJson(await handler(new Request('https://crm.test/api/gmail/messages?pageSize=55')))
+  assert.equal(response.status, 200)
+  assert.equal(response.body.messages.length, 10)
+  assert.deepEqual(response.body.messages.map(message => message.id), records.slice(0, 10).map(record => record.id))
+  assert.equal(requestLog.length, 2)
+  assert.ok(requestLog[0].startsWith('single:messages?'))
+  assert.equal(requestLog[1], 'batch:10')
+  assert.ok(requestLog.every(entry => !entry.startsWith('single:messages/batch-')))
+})
+
+test('partial batch metadata failures return an explicit error instead of a success with missing messages', async () => {
+  let batchAttempts = 0
+  const handler = createGmailMessagesHandler({
+    loadConnection: async () => ({ connection: { company_id: 'company-fixture' } }),
+    gmailFetch: async (_context, path) => path.startsWith('messages?') ? { messages: [{ id: 'mail-a', threadId: 'thread-a' }, { id: 'mail-b', threadId: 'thread-b' }] } : null,
+    gmailBatchFetch: async () => {
+      batchAttempts += 1
+      return [
+        { status: 200, ok: true, data: { id: 'mail-a', payload: { headers: [] } } },
+        { status: 429, ok: false, data: { error: 'rate limit' } },
+      ]
+    },
+    getHeader: header,
+    jsonError: (message, status = 400) => Response.json({ ok: false, error: message }, { status }),
+  })
+  const result = await readJson(await handler(new Request('https://crm.test/api/gmail/messages')))
+  assert.equal(result.status, 502)
+  assert.equal(result.body.ok, false)
+  assert.match(result.body.error, /429/)
+  assert.equal('messages' in result.body, false)
+  assert.equal(batchAttempts, 1)
+})
+
+test('batch authentication and transient failures are surfaced without retrying Gmail reads', async () => {
+  for (const status of [401, 403, 429, 503]) {
+    let attempts = 0
+    const handler = createGmailMessagesHandler({
+      loadConnection: async () => ({ connection: { company_id: 'company-fixture' } }),
+      gmailFetch: async (_context, path) => path.startsWith('messages?') ? { messages: [{ id: 'mail-a', threadId: 'thread-a' }] } : null,
+      gmailBatchFetch: async () => { attempts += 1; return [{ status, ok: false, data: { error: 'simulated failure' } }] },
+      getHeader: header,
+      jsonError: (message, code = 400) => Response.json({ ok: false, error: message }, { status: code }),
+    })
+    const result = await readJson(await handler(new Request('https://crm.test/api/gmail/messages')))
+    assert.equal(result.status, 502, `HTTP ${status}`)
+    assert.equal(result.body.ok, false)
+    assert.equal(attempts, 1, `HTTP ${status} was not retried`)
+    if ([401, 403].includes(status)) assert.match(result.body.error, /recusou a autorização/)
+    else assert.match(result.body.error, new RegExp(`HTTP ${status}`))
+  }
+})
+
 test('pagination continues through more than 100 messages only with Gmail page tokens', async () => {
   const { handler, requests } = createHarness({ total: 137 })
   let token = null
@@ -255,6 +330,32 @@ test('folder counts come from Gmail label resources and estimates, with unavaila
   assert.equal(body.counts.starred, null)
   assert.deepEqual(body.counts.all, { value: 30, kind: 'total', estimated: true })
   assert.ok(maxLabels <= 3)
+})
+
+test('folder counts use one Gmail batch transport while retaining independent real label totals', async () => {
+  let batchCalls = 0
+  let fetchedSubrequests = []
+  const handler = createGmailMessagesHandler({
+    loadConnection: async () => ({ connection: { company_id: 'company-fixture' } }),
+    gmailFetch: async () => { throw new Error('counts should use the batch path') },
+    gmailBatchFetch: async (_context, requests) => {
+      batchCalls += 1
+      fetchedSubrequests = requests
+      return requests.map(request => ({
+        status: 200,
+        ok: true,
+        data: request.id === 'INBOX' ? { messagesUnread: 3 } : request.id === 'all-count' ? { resultSizeEstimate: 42 } : { messagesTotal: 9 },
+      }))
+    },
+    getHeader: header,
+    jsonError: (message, status = 400) => Response.json({ ok: false, error: message }, { status }),
+  })
+  const { body } = await readJson(await handler(new Request('https://crm.test/api/gmail/messages?counts=1')))
+  assert.equal(batchCalls, 1)
+  assert.equal(fetchedSubrequests.length, 6)
+  assert.deepEqual(body.counts.inbox, { value: 3, kind: 'unread', estimated: false })
+  assert.deepEqual(body.counts.sent, { value: 9, kind: 'total', estimated: false })
+  assert.deepEqual(body.counts.all, { value: 42, kind: 'total', estimated: true })
 })
 
 test('mailbox access remains company-scoped and no-connection results do not call Gmail', async () => {

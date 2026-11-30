@@ -27,11 +27,13 @@ test('existing Gmail actions and OAuth/API routes remain wired', async () => {
   for (const endpoint of ['/api/gmail/connect','/api/gmail/messages?','/api/gmail/messages/${encodeURIComponent(id)}','/api/gmail/send','/api/gmail/disconnect']) {
     assert.ok(component.includes(endpoint), `missing existing Gmail route ${endpoint}`)
   }
-  assert.match(component, /firstPage\(\); void fetch\('\/api\/gmail\/messages\?counts=1'/)
+  assert.match(component, /async function firstPage|function firstPage/)
+  assert.match(component, /const load = \(\) => \{ if \(active\) void loadCounts\(\) \}/)
+  assert.match(component, /void loadCounts\(true\)/)
   assert.match(component, /startReply/)
   assert.match(component, /onSubmit=\{send\}/)
   assert.match(component, /if \(!window\.confirm\(`Desconectar \$\{email\}/)
-  assert.match(page, /GmailWorkspace email=\{email\} configured=\{configured\} lookupState=\{lookupState\}/)
+  assert.match(page, /GmailWorkspace email=\{email\} cacheIdentity=\{cacheIdentity\} configured=\{configured\} lookupState=\{lookupState\}/)
   assert.match(page, /getGmailContext\(\)[\s\S]*?\.eq\('company_id', context\.companyId\)/)
   assert.match(component, /useSyncExternalStore\(subscribeSignature, signatureSnapshot/)
   assert.match(component, /window\.dispatchEvent\(new Event\(signatureStorageEvent\)\)/)
@@ -139,6 +141,19 @@ test('initial Gmail load, debounced server search, and manual controls remain av
   assert.match(component, /category: options\.category/)
   assert.match(component, /onClick=\{\(\) => \{ setCategory\(item\.id\); firstPage\(\{ category: item\.id \}\) \}\}/)
   assert.match(component, /message\.hasAttachments && <span className=\{styles\.attachmentIndicator\}/)
+})
+
+test('Gmail caches remain scoped and are invalidated on account changes, send, disconnect, and manual refresh', async () => {
+  const component = await read('components/gmail-workspace.tsx')
+  assert.match(component, /gmailPageCacheKey\(cacheIdentity \|\| email \|\| ''/)
+  assert.match(component, /pagesCache\.current\.clear\(\); detailsCache\.current\.clear\(\); countsCache\.current\.clear\(\)/)
+  assert.match(component, /invalidateGmailSessionCaches\(\)[\s\S]*?void loadCounts\(true\)/)
+  assert.match(component, /onClick=\{\(\) => \{ invalidateGmailSessionCaches\(\); firstPage\(\{\}, true\); void loadCounts\(true\) \}\}/)
+  assert.match(component, /loadMessages\(options, \{ force \}\)/)
+  assert.match(component, /detailAbort\.current\?\.abort\(\)/)
+  assert.match(component, /listAbort\.current\?\.abort\(\)/)
+  assert.match(component, /countsAbort\.current\?\.abort\(\)/)
+  assert.match(component, /settledListScope !== \(cacheIdentity \|\| email \|\| ''\)/)
 })
 
 test('homologation restores full folder names, count badges, one compose action and dynamic avatar classes', async () => {

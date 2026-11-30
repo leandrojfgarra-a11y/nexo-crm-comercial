@@ -1,4 +1,4 @@
-import { decryptGmailToken, loadGmailConnection, jsonError } from '@/lib/gmail/server'
+import { decryptGmailToken, invalidateGmailTokenCache, loadGmailConnection, jsonError } from '@/lib/gmail/server'
 
 export async function POST() {
   try {
@@ -9,6 +9,7 @@ export async function POST() {
     await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(refreshToken)}`, { method: 'POST', cache: 'no-store' }).catch(() => undefined)
     const { error } = await context.supabase.from('gmail_connections').delete().eq('company_id', context.companyId)
     if (error) return jsonError('Não foi possível remover a conexão Gmail do CRM.', 500)
+    invalidateGmailTokenCache(context)
     return Response.json({ ok: true })
   } catch (error) {
     return jsonError(error instanceof Error ? error.message : 'Não foi possível desconectar o Gmail.', 500)

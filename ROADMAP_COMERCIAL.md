@@ -2,6 +2,8 @@
 
 ## Próximas etapas planejadas
 
+- **10.09R — Otimização de desempenho da Central de E-mails.** Reduzir latência e chamadas repetidas da API Gmail, coordenar renovação OAuth e usar cache efêmero com isolamento por usuário, empresa e conta. **Status:** implementação local em andamento; sem publicação.
+
 As etapas abaixo estão registradas como pendências futuras. Nenhuma delas foi implementada como parte da Etapa 10.09Q.1.
 
 - **10.09S — Integração planejada de contatos Google.** Diagnosticar e planejar sincronização protegida de contatos e outros contatos Google, autocomplete de destinatários combinado com clientes, leads e contadores já cadastrados, pesquisa e sincronização manual. Requer aprovação futura para escopos OAuth adicionais, consentimento da conta Google e definição de persistência mínima. **Status:** planejamento registrado; não implementada.

@@ -31,7 +31,7 @@ test('the server resolves a full authorized tenant and scopes the Gmail lookup t
   const page = await read('app/email/page.tsx')
   const context = await read('lib/gmail/server.ts')
   assert.match(page, /getGmailContext\(\)/)
-  assert.match(page, /\.select\('email'\)[\s\S]*?\.eq\('company_id', context\.companyId\)/)
+  assert.match(page, /\.select\('id,email'\)[\s\S]*?\.eq\('company_id', context\.companyId\)/)
   assert.doesNotMatch(page, /createAdminClient/)
   assert.doesNotMatch(page, /access_token_encrypted|refresh_token_encrypted/)
   assert.match(context, /resolveTenantContext\(supabase\)/)
