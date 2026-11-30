@@ -1,4 +1,4 @@
-import { collectGmailAttachments, gmailAttachmentMetadataFields, hasSafePreviewSignature, isSafeAttachmentPreview, MAX_GMAIL_DOWNLOAD_BYTES, sanitizeAttachmentName } from '@/lib/gmail/attachments.mjs'
+import { decodeAttachmentRef, decodeGmailBase64, gmailAttachmentContentFields, gmailAttachmentMetadataFields, hasSafePreviewSignature, isSafeAttachmentPreview, MAX_GMAIL_DOWNLOAD_BYTES, resolveGmailAttachment, sanitizeAttachmentName } from '@/lib/gmail/attachments.mjs'
 import { gmailFetch, jsonError, loadGmailConnection } from '@/lib/gmail/server'
 
 type GmailMessage = { id: string; payload?: any }
@@ -7,26 +7,46 @@ type GmailAttachment = { data?: string; size?: number }
 export async function GET(request: Request, { params }: { params: Promise<{ id: string; attachmentId: string }> }) {
   try {
     const { id, attachmentId } = await params
-    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(id) || !/^[a-zA-Z0-9_-]{1,500}$/.test(attachmentId)) return jsonError('Identificador Gmail inválido.', 400)
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(id) || !decodeAttachmentRef(attachmentId)) return jsonError('Identificador Gmail inválido.', 400)
     const context = await loadGmailConnection()
     if (!context.connection || context.connection.company_id !== context.companyId) return jsonError('Conexão Gmail indisponível para a empresa atual.', 403)
 
     const query = new URLSearchParams({ format: 'full', fields: gmailAttachmentMetadataFields })
     const message = await gmailFetch<GmailMessage>(context, `messages/${encodeURIComponent(id)}?${query}`)
     if (message.id !== id) return jsonError('Mensagem não encontrada.', 404)
-    const file = collectGmailAttachments(message.payload).find(item => item.attachmentId === attachmentId)
-    if (!file) return jsonError('Anexo não pertence a esta mensagem.', 404)
-
-    const attachment = await gmailFetch<GmailAttachment>(context, `messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}`)
+    const reference = decodeAttachmentRef(attachmentId)!
+    const resolved = resolveGmailAttachment(message.payload, reference)
+    if (!resolved) return jsonError('Anexo não pertence a esta mensagem.', 404)
+    const filename = sanitizeAttachmentName(resolved.part.filename)
+    const extension = filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : ''
+    const file = { filename, extension, mimeType: String(resolved.part.mimeType || 'application/octet-stream').split(';')[0].toLowerCase() }
+    if (Number.isFinite(resolved.part.body?.size) && resolved.part.body.size > MAX_GMAIL_DOWNLOAD_BYTES) return jsonError('Este anexo excede o limite de 4 MiB da transferência segura atual.', 413)
+    let attachment: GmailAttachment
+    if (resolved.attachmentId) {
+      attachment = await gmailFetch<GmailAttachment>(context, `messages/${encodeURIComponent(id)}/attachments/${encodeURIComponent(resolved.attachmentId)}`)
+    } else {
+      let inlineData = resolved.inlineData
+      let inlineSize = resolved.part.body?.size
+      if (!inlineData) {
+        const content = await gmailFetch<GmailMessage>(context, `messages/${encodeURIComponent(id)}?format=full&fields=${encodeURIComponent(gmailAttachmentContentFields)}`)
+        if (content.id !== id) return jsonError('Mensagem não encontrada.', 404)
+        const contentPart = resolveGmailAttachment(content.payload, reference)
+        if (!contentPart || contentPart.attachmentId || !contentPart.inlineData) return jsonError('O Gmail não retornou o conteúdo do anexo.', 502)
+        inlineData = contentPart.inlineData
+        inlineSize = inlineSize ?? contentPart.part.body?.size
+      }
+      attachment = { data: inlineData, size: inlineSize }
+    }
     if (!attachment.data) return jsonError('O Gmail não retornou o conteúdo do anexo.', 502)
     if (typeof attachment.size === 'number' && Number.isFinite(attachment.size) && attachment.size > MAX_GMAIL_DOWNLOAD_BYTES) return jsonError('Este anexo excede o limite de 4 MiB da transferência segura atual.', 413)
-    const bytes = Buffer.from(attachment.data.replace(/-/g, '+').replace(/_/g, '/'), 'base64')
+    const bytes = decodeGmailBase64(attachment.data)
+    if (!bytes) return jsonError('O conteúdo retornado pelo Gmail é inválido ou excede o limite seguro.', 502)
     if (bytes.length > MAX_GMAIL_DOWNLOAD_BYTES) return jsonError('Este anexo excede o limite de 4 MiB da transferência segura atual.', 413)
     if (!bytes.length || (Number.isFinite(attachment.size) && bytes.length !== attachment.size)) return jsonError('O conteúdo recebido do Gmail está incompleto.', 502)
 
     const name = sanitizeAttachmentName(file.filename)
     const inline = new URL(request.url).searchParams.get('view') === '1' && hasSafePreviewSignature(file, bytes)
-    const contentType = isSafeAttachmentPreview(file) ? file.mimeType : 'application/octet-stream'
+    const contentType = isSafeAttachmentPreview(file) && ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp'].includes(file.extension) ? file.mimeType : 'application/octet-stream'
     const safeAscii = name.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_')
     return new Response(bytes, { headers: {
       'Content-Type': contentType,

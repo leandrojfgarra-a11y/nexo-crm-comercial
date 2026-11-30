@@ -15,10 +15,12 @@ type FolderCounts = Partial<Record<Folder, FolderCount>>
 type PageLedger = { pageSize: number; pageIndex: number; tokens: Array<string | null>; nextPageToken: string | null; totalEstimate: number | null }
 type MailQuery = { query: string; folder: Folder; field: SearchField; period: SearchPeriod; after: string; before: string; category: GmailCategory; pageSize: number }
 type LoadOptions = MailQuery & { pageIndex: number; pageToken: string | null }
-type GmailIconName = Folder | 'mail' | 'compose' | 'refresh' | 'signature' | 'disconnect' | 'search' | 'reply' | 'clear' | 'attachment'
-type MailSummary = { id: string; threadId: string; snippet: string; from: string; to: string; subject: string; date: string; hasAttachments?: boolean; category?: GmailCategory | null }
-type MailAttachment = { attachmentId: string; filename: string; extension: string; mimeType: string; size: number | null; previewable: boolean }
+type GmailIconName = Folder | 'mail' | 'compose' | 'refresh' | 'signature' | 'disconnect' | 'search' | 'reply' | 'clear' | 'attachment' | 'primary' | 'promotions' | 'social' | 'updates' | 'forums'
+type MailSummary = { id: string; threadId: string; snippet: string; from: string; to: string; subject: string; date: string; hasAttachments?: boolean; attachmentCount?: number; category?: GmailCategory | null }
+type MailAttachment = { fileRef: string; partId: string; attachmentId: string | null; filename: string; extension: string; mimeType: string; size: number | null; previewable: boolean }
 type MailDetail = MailSummary & { body: string; rfcMessageId?: string; references?: string; attachments: MailAttachment[] }
+type SpreadsheetPreview = { name: string; rows: string[][] }[]
+type AttachmentPreview = { file: MailAttachment; url?: string; text?: string; sheets?: SpreadsheetPreview; truncated?: boolean; error?: string; loading: boolean }
 const defaultSignature = 'Leandro Silva\nComercial | Analista de Vendas\nGarra Automação Comercial\nWhatsApp: +55 (32) 99847-8061\nE-mail: leandrojf.garra@gmail.com'
 
 const folders: Array<{ id: Folder; label: string; icon: Folder }> = [
@@ -29,16 +31,20 @@ const folders: Array<{ id: Folder; label: string; icon: Folder }> = [
   { id: 'all', label: 'Todos os e-mails', icon: 'all' },
   { id: 'spam', label: 'Spam', icon: 'spam' },
 ]
+const attachmentKindClass: Record<string, string> = {
+  pdf: 'attachmentKindPdf', xls: 'attachmentKindSheet', xlsx: 'attachmentKindSheet', csv: 'attachmentKindCsv',
+  txt: 'attachmentKindText', xml: 'attachmentKindXml', zip: 'attachmentKindArchive',
+  jpg: 'attachmentKindImage', jpeg: 'attachmentKindImage', png: 'attachmentKindImage', gif: 'attachmentKindImage', webp: 'attachmentKindImage',
+}
 
 const categories: Array<{ id: GmailCategory; label: string }> = [
-  { id: 'all', label: 'Todas' },
   { id: 'primary', label: 'Principal' },
-  { id: 'social', label: 'Social' },
   { id: 'promotions', label: 'Promoções' },
+  { id: 'social', label: 'Social' },
   { id: 'updates', label: 'Atualizações' },
   { id: 'forums', label: 'Fóruns' },
+  { id: 'all', label: 'Todas' },
 ]
-
 const iconPaths: Record<GmailIconName, ReactNode> = {
   mail: <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></>,
   inbox: <><path d="M4 4h16l1 11h-5l-2 3h-4l-2-3H3L4 4Z"/><path d="M3 15h5l2 3h4l2-3h5"/></>,
@@ -55,10 +61,31 @@ const iconPaths: Record<GmailIconName, ReactNode> = {
   clear: <><path d="m6 6 12 12M18 6 6 18"/></>,
   reply: <><path d="m9 7-6 5 6 5"/><path d="M3 12h10a7 7 0 0 1 7 7v1"/></>,
   attachment: <><path d="m21.4 11.05-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></>,
+  primary: <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></>,
+  promotions: <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/>,
+  social: <><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5a3 3 0 0 1 0 6M17 14a5 5 0 0 1 4 5"/></>,
+  updates: <><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16M8 14h3"/></>,
+  forums: <><path d="M4 5h16v12H9l-5 4V5Z"/><path d="M8 9h8M8 13h5"/></>,
 }
 
 function GmailIcon({ name, className }: { name: GmailIconName; className?: string }) {
   return <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className}>{iconPaths[name]}</svg>
+}
+
+function AttachmentTypeIcon({ extension }: { extension: string }) {
+  const ext = extension.toLowerCase()
+  const kind = ['xls', 'xlsx'].includes(ext) ? 'sheet' : ext === 'csv' ? 'csv' : ['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'xml' ? 'xml' : ext === 'zip' ? 'archive' : ext === 'txt' ? 'text' : ext === 'pdf' ? 'pdf' : 'file'
+  const drawing: Record<string, ReactNode> = {
+    pdf: <><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M8 13h8M8 16h6"/></>,
+    sheet: <><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16M15 4v16M4 15h16"/></>,
+    csv: <><path d="M5 6h14M5 10h14M5 14h9M5 18h7"/><circle cx="17" cy="17" r="1"/></>,
+    image: <><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m4 17 5-5 4 4 3-3 4 4"/></>,
+    xml: <><path d="m8 7-4 5 4 5M16 7l4 5-4 5M14 5l-4 14"/></>,
+    archive: <><path d="M4 7h16v13H4zM3 4h18v3H3z"/><path d="M12 7v2m0 2v2m0 2v2"/></>,
+    text: <><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M8 13h8M8 16h8"/></>,
+    file: <><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M8 13h8"/></>,
+  }
+  return <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={styles.attachmentGlyph}>{drawing[kind]}</svg>
 }
 
 const signatureStorageEvent = 'nexo-gmail-signature-change'
@@ -120,6 +147,18 @@ function senderInitials(value: string) {
   return (initials || '?').toLocaleUpperCase('pt-BR')
 }
 
+function formatXmlText(value: string) {
+  let indent = 0
+  return value.replace(/>\s*</g, '>\n<').split(/\r?\n/).map(line => {
+    const token = line.trim()
+    if (!token) return ''
+    if (/^<\//.test(token)) indent = Math.max(0, indent - 1)
+    const formatted = `${'  '.repeat(Math.min(indent, 40))}${token}`
+    if (/^<[^!?/][^>]*>$/.test(token) && !/\/>$/.test(token)) indent = Math.min(indent + 1, 40)
+    return formatted
+  }).filter(Boolean).join('\n')
+}
+
 function SignaturePreview({ signature, logo }: { signature: string; logo: string }) {
   const [name = '', role = '', company = '', ...contacts] = signature.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   return <div className={styles.signaturePreview}>
@@ -155,6 +194,8 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   const [replyQuote, setReplyQuote] = useState('')
   const [sending, setSending] = useState(false)
   const [attachments, setAttachments] = useState<File[]>([])
+  const [attachmentPreview, setAttachmentPreview] = useState<AttachmentPreview | null>(null)
+  const [previewSheetIndex, setPreviewSheetIndex] = useState(0)
   const [body, setBody] = useState('')
   const storedSignature = useSyncExternalStore(subscribeSignature, signatureSnapshot, () => defaultSignature)
   const storedSignatureLogo = useSyncExternalStore(subscribeSignature, logoSnapshot, () => '')
@@ -170,6 +211,8 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   const logoInputRef = useRef<HTMLInputElement>(null)
   const attachmentInputRef = useRef<HTMLInputElement>(null)
+  const spreadsheetWorkerRef = useRef<Worker | null>(null)
+  const previewRequestRef = useRef(0)
   const listRequestGate = useRef(createLatestRequestGate())
   const listAbort = useRef<AbortController | null>(null)
   const queryRef = useRef<MailQuery>({ query: '', folder: 'inbox', field: 'all', period: 'any', after: '', before: '', category: 'primary', pageSize: 10 })
@@ -247,6 +290,28 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
     const timer = window.setTimeout(() => setSuccess(''), 4500)
     return () => window.clearTimeout(timer)
   }, [success])
+
+  useEffect(() => {
+    if (!attachmentPreview) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      previewRequestRef.current += 1
+      spreadsheetWorkerRef.current?.terminate()
+      spreadsheetWorkerRef.current = null
+      setAttachmentPreview(current => { if (current?.url) URL.revokeObjectURL(current.url); return null })
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [Boolean(attachmentPreview)])
+
+  useEffect(() => () => {
+    spreadsheetWorkerRef.current?.terminate()
+    spreadsheetWorkerRef.current = null
+  }, [])
+
+  useEffect(() => () => {
+    if (attachmentPreview?.url) URL.revokeObjectURL(attachmentPreview.url)
+  }, [attachmentPreview?.url])
 
   useEffect(() => {
     setShowNotice(true)
@@ -369,6 +434,69 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
     if (attachmentInputRef.current) attachmentInputRef.current.value = ''
   }
 
+  async function openAttachmentPreview(file: MailAttachment) {
+    if (!selected) return
+    const requestId = ++previewRequestRef.current
+    setPreviewSheetIndex(0)
+    spreadsheetWorkerRef.current?.terminate()
+    spreadsheetWorkerRef.current = null
+    setAttachmentPreview({ file, loading: true })
+    try {
+      const url = `/api/gmail/messages/${encodeURIComponent(selected.id)}/attachments/${encodeURIComponent(file.fileRef)}?view=1`
+      const response = await fetch(url, { cache: 'no-store' })
+      if (requestId !== previewRequestRef.current) return
+      if (!response.ok) {
+        const data = await response.json().catch(() => null) as { error?: string } | null
+        throw new Error(data?.error || 'Não foi possível carregar o anexo.')
+      }
+      const blob = await response.blob()
+      if (requestId !== previewRequestRef.current) return
+      if (!blob.size || blob.size > 4 * 1024 * 1024) throw new Error('O arquivo está vazio ou excede o limite seguro de pré-visualização.')
+      const extension = file.extension.toLowerCase()
+      if (extension === 'pdf' || ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(extension)) {
+        const expectedType = extension === 'pdf' ? 'application/pdf' : `image/${extension === 'jpg' ? 'jpeg' : extension}`
+        if (blob.type !== expectedType) throw new Error('O conteúdo não corresponde ao formato declarado do arquivo.')
+        setAttachmentPreview({ file, loading: false, url: URL.createObjectURL(blob) })
+        return
+      }
+      if (extension === 'txt' || extension === 'xml') {
+        const rawText = (await blob.text()).slice(0, 1_000_000)
+        const text = extension === 'xml' ? formatXmlText(rawText) : rawText
+        setAttachmentPreview({ file, loading: false, text, truncated: blob.size > 1_000_000 })
+        return
+      }
+      if (['csv', 'xls', 'xlsx'].includes(extension)) {
+        const buffer = await blob.arrayBuffer()
+        const worker = new Worker(new URL('./gmail-spreadsheet-preview.worker.ts', import.meta.url), { type: 'module' })
+        spreadsheetWorkerRef.current = worker
+        const result = await new Promise<{ sheets?: SpreadsheetPreview; truncated?: boolean; error?: string }>((resolve, reject) => {
+          const timeout = window.setTimeout(() => reject(new Error('A planilha levou mais que o limite seguro para abrir. Baixe o arquivo para consultar.')), 8000)
+          worker.onmessage = event => { window.clearTimeout(timeout); resolve(event.data) }
+          worker.onerror = () => { window.clearTimeout(timeout); reject(new Error('Não foi possível processar esta planilha.')) }
+          worker.postMessage({ bytes: buffer, csv: extension === 'csv' }, [buffer])
+        })
+        if (requestId !== previewRequestRef.current) { worker.terminate(); return }
+        worker.terminate(); spreadsheetWorkerRef.current = null
+        if (result.error || !result.sheets) throw new Error(result.error || 'Não foi possível ler esta planilha.')
+        setAttachmentPreview({ file, loading: false, sheets: result.sheets, truncated: result.truncated })
+        return
+      }
+      setAttachmentPreview({ file, loading: false })
+    } catch (cause) {
+      if (requestId !== previewRequestRef.current) return
+      spreadsheetWorkerRef.current?.terminate()
+      spreadsheetWorkerRef.current = null
+      setAttachmentPreview({ file, loading: false, error: cause instanceof Error ? cause.message : 'Falha ao abrir o anexo.' })
+    }
+  }
+
+  const closeAttachmentPreview = useCallback(() => {
+    previewRequestRef.current += 1
+    spreadsheetWorkerRef.current?.terminate()
+    spreadsheetWorkerRef.current = null
+    setAttachmentPreview(null)
+  }, [attachmentPreview])
+
   function insertAtCursor(text: string) {
     const field = bodyRef.current
     if (!field) { setBody(current => `${current}${text}`); return }
@@ -426,6 +554,33 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
 
   return (
     <div className={`gmail-workspace ${styles.workspace}`}>
+      <header className={styles.centralHeader}>
+        <div className={styles.centralTitle}>
+          <p className={styles.centralEyebrow}>Relacionamento · E-mail</p>
+          <h1>Central de E-mails</h1>
+          <p className={styles.centralSubtitle}>Gerencie a caixa de entrada e envie mensagens pela conta Google conectada.</p>
+        </div>
+        {email && <section className={styles.accountHeader} aria-label="Conta Gmail conectada">
+          <div className={styles.accountIdentity}>
+            <div className={styles.accountIcon} aria-hidden="true">G</div>
+            <div className={styles.accountText}>
+              <p className={styles.accountEmail} title={email}>{email}</p>
+              <div className={styles.accountStatusLine}><span className={styles.accountStatus}><span className={styles.connectedDot} aria-hidden="true" />Conectado</span><span className={styles.accountNote}><span className={styles.secureMark} aria-hidden="true">✓</span>Conexão segura</span></div>
+            </div>
+          </div>
+          <div className={styles.accountActions}>
+            <button type="button" onClick={() => { firstPage(); void fetch('/api/gmail/messages?counts=1', { cache: 'no-store' }).then(response => response.json()).then(data => { if (data.ok) setFolderCounts(data.counts ?? {}) }).catch(() => {}) }} disabled={loading} aria-busy={loading} className={`${styles.secondaryButton} ${styles.refreshButton}`}>
+              <GmailIcon name="refresh" className={`${styles.icon} ${loading ? styles.spin : ''}`} />{loading ? 'Atualizando…' : 'Atualizar'}
+            </button>
+            <button type="button" onClick={() => setSignatureEditor(value => !value)} className={`${styles.secondaryButton} ${styles.signatureButton}`}>
+              <GmailIcon name="signature" className={styles.icon} />{signatureEditor ? 'Fechar assinatura' : 'Assinatura'}
+            </button>
+            <button type="button" onClick={() => void disconnect()} disabled={loading} className={styles.dangerButton}>
+              <GmailIcon name="disconnect" className={styles.icon} />Desconectar
+            </button>
+          </div>
+        </section>}
+      </header>
       {showNotice && noticeText[notice] && <p role="status" className={`msg-base ${styles.compactNotice} ${notice === 'connected' ? 'msg-success' : 'msg-warning'}`}>{noticeText[notice]}</p>}
       {!configured && <p role="alert" className="msg-base msg-warning">Configure as credenciais OAuth e a chave de criptografia do Gmail no servidor antes de conectar uma conta.</p>}
       {lookupState === 'schema-unavailable' && <p role="alert" className="msg-base msg-warning">A estrutura Gmail não foi encontrada ou está incompleta. Confirme a migration já aprovada antes de qualquer alteração no banco.</p>}
@@ -458,28 +613,6 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
         </section>
       ) : (
         <>
-          <section className={styles.accountHeader} aria-label="Conta Gmail conectada">
-            <div className={styles.accountIdentity}>
-              <div className={styles.accountIcon} aria-hidden="true">G</div>
-              <div className={styles.accountText}>
-                <p className={styles.eyebrow}>Conta conectada <span className={styles.connectedDot} aria-label="Conexão ativa" /></p>
-                <p className={styles.accountEmail} title={email}>{email}</p>
-                <span className={styles.accountNote}>Sincronização manual · conexão segura</span>
-              </div>
-            </div>
-            <div className={styles.accountActions}>
-              <button type="button" onClick={() => { firstPage(); void fetch('/api/gmail/messages?counts=1', { cache: 'no-store' }).then(response => response.json()).then(data => { if (data.ok) setFolderCounts(data.counts ?? {}) }).catch(() => {}) }} disabled={loading} aria-busy={loading} className={`${styles.secondaryButton} ${styles.refreshButton}`}>
-                <GmailIcon name="refresh" className={`${styles.icon} ${loading ? styles.spin : ''}`} />{loading ? 'Atualizando…' : 'Atualizar'}
-              </button>
-              <button type="button" onClick={() => setSignatureEditor(value => !value)} className={`${styles.secondaryButton} ${styles.signatureButton}`}>
-                <GmailIcon name="signature" className={styles.icon} />{signatureEditor ? 'Fechar assinatura' : 'Assinatura'}
-              </button>
-              <button type="button" onClick={() => void disconnect()} disabled={loading} className={styles.dangerButton}>
-                <GmailIcon name="disconnect" className={styles.icon} />Desconectar
-              </button>
-            </div>
-          </section>
-
           {signatureEditor && <section className={styles.signaturePanel} aria-labelledby="gmail-signature-title">
             <header className={styles.sectionHeader}>
               <div className={styles.sectionHeaderCopy}>
@@ -531,7 +664,8 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
               <div className={styles.editor}>
                 <div className={styles.attachmentPicker}>
                   <input ref={attachmentInputRef} type="file" multiple accept=".pdf,.xml,.zip,.xls,.xlsx,.csv,.doc,.docx,.png,.jpg,.jpeg,.gif,.webp" onChange={event => addAttachments(event.currentTarget.files)} className={styles.srOnly} aria-label="Selecionar anexos" />
-                  <button type="button" onClick={() => attachmentInputRef.current?.click()} disabled={sending} className={styles.toolButton}><GmailIcon name="attachment" className={styles.icon} /> Anexar arquivos</button>
+                  <button type="button" onClick={() => attachmentInputRef.current?.click()} disabled={sending} className={styles.attachmentTrigger}><GmailIcon name="attachment" className={styles.icon} /> Anexar arquivos</button>
+                  {attachments.length > 0 && <span className={styles.attachmentSelectionSummary}>{attachments.length} arquivo(s) · {formatAttachmentBytes(attachments.reduce((sum, file) => sum + file.size, 0))}</span>}
                   {attachments.length > 0 && <ul className={styles.attachmentList} aria-label={`${attachments.length} anexos selecionados`}>
                     {attachments.map((file, index) => <li className={styles.attachmentItem} key={`${file.name}-${file.lastModified}-${index}`}><span><strong>{file.name}</strong><small>{formatAttachmentBytes(file.size)}</small></span><button type="button" disabled={sending} aria-label={`Remover ${file.name}`} onClick={() => setAttachments(current => current.filter((_, itemIndex) => itemIndex !== index))}>Remover</button></li>)}
                   </ul>}
@@ -589,7 +723,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
                   </div>
                 </form>
                 {folder === 'inbox' && <nav className={styles.categoryNav} aria-label="Categorias do Gmail">
-                  {categories.map(item => <button key={item.id} type="button" aria-pressed={category === item.id} onClick={() => { setCategory(item.id); firstPage({ category: item.id }) }} className={`${styles.categoryTab} ${category === item.id ? styles.categoryTabActive : ''}`}>{item.label}</button>)}
+                  {categories.map(item => <button key={item.id} type="button" aria-pressed={category === item.id} onClick={() => { setCategory(item.id); firstPage({ category: item.id }) }} className={`${styles.categoryTab} ${styles[`categoryTab${item.id}`]} ${category === item.id ? styles.categoryTabActive : ''}`}><GmailIcon name={item.id === 'all' ? 'mail' : item.id} className={styles.categoryIcon} />{item.label}</button>)}
                 </nav>}
               </div>
               <div className={`${styles.mailLayout} ${mobileReading ? styles.mobileReading : ''}`} aria-busy={loading || openingMessage}>
@@ -601,7 +735,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
                       return <button type="button" key={message.id} onClick={() => void openMessage(message.id)} aria-pressed={selected?.id === message.id} className={`${styles.messageRow} ${selected?.id === message.id ? styles.messageRowSelected : ''}`}>
                         <span className={`${styles.senderAvatar} ${avatarClass}`} aria-hidden="true">{senderInitials(contact)}</span>
                         <span className={styles.messageContent}><span className={styles.messageSenderLine}><span className={styles.messageSender} title={contact}>{senderName(contact)}</span><span className={styles.messageDate}>{dateCompact(message.date)}</span></span>
-                          <span className={styles.messageSubjectLine}><span className={styles.messageSubject} title={message.subject}>{message.subject || '(Sem assunto)'}</span>{message.hasAttachments && <span className={styles.attachmentIndicator} aria-label="Contém anexos" title="Contém anexos"><GmailIcon name="attachment" className={styles.icon} /></span>}</span>
+                          <span className={styles.messageSubjectLine}><span className={styles.messageSubject} title={message.subject}>{message.subject || '(Sem assunto)'}</span>{message.hasAttachments && <span className={styles.attachmentIndicator} aria-label="Contém anexos" title="Contém anexos"><GmailIcon name="attachment" className={styles.icon} />{(message.attachmentCount ?? 0) > 0 && <span>{message.attachmentCount}</span>}</span>}</span>
                           <span className={styles.messageSnippet}>{message.snippet}</span></span>
                       </button>
                     })}
@@ -624,13 +758,30 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
                       <div className={styles.readingTitleLine}><h2 className={styles.readingSubject}>{selected.subject || '(Sem assunto)'}</h2><button type="button" onClick={startReply} className={`${styles.secondaryButton} ${styles.replyButton}`}><GmailIcon name="reply" className={styles.icon} />Responder</button></div>
                       <div className={styles.messageMeta}><div className={`${styles.readerSenderAvatar} ${styles[`avatar${getAvatarColor(getAvatarContact(selected, folder))}`]}`} aria-hidden="true">{senderInitials(folder === 'sent' ? selected.to : selected.from)}</div><div className={styles.readerDetails}><p className={styles.readerSender}>{senderName(folder === 'sent' ? selected.to : selected.from)}</p><p><strong>De:</strong> {selected.from}</p><p><strong>Para:</strong> {selected.to}</p></div><time className={styles.readerDate} dateTime={selected.date}>{dateLabel(selected.date)}</time></div>
                     </header>
-                    {!openingMessage && selected.attachments.length > 0 && <section className={styles.receivedAttachments} aria-label={`${selected.attachments.length} anexos recebidos`}><h3>Anexos ({selected.attachments.length})</h3><ul className={styles.attachmentList}>{selected.attachments.map(file => { const href = `/api/gmail/messages/${encodeURIComponent(selected.id)}/attachments/${encodeURIComponent(file.attachmentId)}`; return <li className={styles.attachmentItem} key={file.attachmentId}><span className={styles.attachmentFileIcon} aria-hidden="true">{file.extension.toUpperCase().slice(0, 4) || 'FILE'}</span><span className={styles.attachmentFileMeta}><strong title={file.filename}>{file.filename}</strong><small>{file.extension.toUpperCase() || file.mimeType} · {formatAttachmentBytes(file.size ?? -1)}</small></span><span className={styles.attachmentFileActions}>{file.previewable && <a href={`${href}?view=1`} target="_blank" rel="noopener noreferrer" className={styles.attachmentAction}>Visualizar</a>}<a href={href} className={styles.attachmentAction} download={file.filename}>Baixar</a></span></li> })}</ul></section>}
+                    {!openingMessage && selected.attachments.length > 0 && <section className={styles.receivedAttachments} aria-label={`${selected.attachments.length} anexos recebidos`}><h3>Anexos ({selected.attachments.length})</h3><ul className={styles.attachmentList}>{selected.attachments.map(file => { const href = `/api/gmail/messages/${encodeURIComponent(selected.id)}/attachments/${encodeURIComponent(file.fileRef)}`; const kind = styles[attachmentKindClass[file.extension.toLowerCase()] || 'attachmentKindOther']; return <li className={styles.attachmentItem} key={file.fileRef}><button type="button" className={styles.attachmentCardOpen} onClick={() => void openAttachmentPreview(file)}><span className={`${styles.attachmentFileIcon} ${kind}`} aria-hidden="true"><AttachmentTypeIcon extension={file.extension} /></span><span className={styles.attachmentFileMeta}><strong title={file.filename}>{file.filename}</strong><small>{file.extension.toUpperCase() || file.mimeType} · {formatAttachmentBytes(file.size ?? -1)}</small><span className={styles.attachmentPreviewHint}>{file.previewable ? 'Visualizar prévia' : 'Informações do arquivo'}</span></span></button><a href={href} className={styles.attachmentAction} download={file.filename}>Baixar</a></li>})}</ul></section>}
                     {openingMessage ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Abrindo mensagem…</p></div> : <pre className={styles.messageBody}>{selected.body || '(A mensagem não contém texto simples exibível.)'}</pre>}
                   </div> : openingMessage ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Abrindo mensagem…</p></div> : <div className={styles.emptyState}><span className={styles.emptyIcon}><GmailIcon name="mail" className={styles.icon} /></span><p className={styles.emptyTitle}>Selecione um e-mail</p><p className={styles.emptyText}>O conteúdo da mensagem aparecerá aqui.</p></div>}
                 </article>
               </div>
             </div>
           </section>
+          {attachmentPreview && <div className={styles.previewBackdrop} role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) closeAttachmentPreview() }}>
+            <section className={styles.previewDialog} role="dialog" aria-modal="true" aria-labelledby="gmail-attachment-preview-title">
+              <header className={styles.previewHeader}><div className={styles.previewTitleGroup}><h2 id="gmail-attachment-preview-title">{attachmentPreview.file.filename}</h2><span>{formatAttachmentBytes(attachmentPreview.file.size ?? -1)}</span></div><div className={styles.previewActions}><a href={selected ? `/api/gmail/messages/${encodeURIComponent(selected.id)}/attachments/${encodeURIComponent(attachmentPreview.file.fileRef)}` : '#'} download={attachmentPreview.file.filename} className={styles.attachmentAction}>Baixar</a><button type="button" className={styles.previewClose} onClick={closeAttachmentPreview} aria-label="Fechar visualizador">Fechar</button></div></header>
+              <div className={styles.previewContent}>
+                {attachmentPreview.loading && <div className={styles.previewStatus} role="status">Carregando pré-visualização…</div>}
+                {attachmentPreview.error && <div className={styles.previewError} role="alert">{attachmentPreview.error}</div>}
+                {!attachmentPreview.loading && !attachmentPreview.error && attachmentPreview.url && (attachmentPreview.file.extension.toLowerCase() === 'pdf' ? <iframe className={styles.previewPdf} src={`${attachmentPreview.url}#toolbar=1&navpanes=1&zoom=page-width`} title={`Pré-visualização de ${attachmentPreview.file.filename}`} /> : <img className={styles.previewImage} src={attachmentPreview.url} alt={attachmentPreview.file.filename} />)}
+                {!attachmentPreview.loading && !attachmentPreview.error && attachmentPreview.text !== undefined && <><pre className={styles.previewText}>{attachmentPreview.text}</pre>{attachmentPreview.truncated && <p className={styles.previewLimit}>Prévia limitada a 1 MB de texto.</p>}</>}
+                {!attachmentPreview.loading && !attachmentPreview.error && attachmentPreview.sheets && <div className={styles.spreadsheetPreview}>
+                  <nav className={styles.previewSheetTabs} aria-label="Abas da planilha">{attachmentPreview.sheets.map((sheet, index) => <button type="button" key={`${sheet.name}-${index}`} aria-pressed={previewSheetIndex === index} onClick={() => setPreviewSheetIndex(index)}>{sheet.name}</button>)}</nav>
+                  <div className={styles.previewTableWrap}><table className={styles.previewTable}><tbody>{(attachmentPreview.sheets[previewSheetIndex]?.rows ?? []).map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => rowIndex === 0 ? <th key={cellIndex}>{cell}</th> : <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody></table></div>
+                  {attachmentPreview.truncated && <p className={styles.previewLimit}>Prévia limitada a 1.000 linhas, 50 colunas e 20 abas. Fórmulas não são executadas.</p>}
+                </div>}
+                {!attachmentPreview.loading && !attachmentPreview.error && !attachmentPreview.url && attachmentPreview.text === undefined && !attachmentPreview.sheets && <div className={styles.previewStatus}>A prévia não está disponível para este formato. Baixe o arquivo para abri-lo em um aplicativo compatível.</div>}
+              </div>
+            </section>
+          </div>}
           <p className={styles.helperText}>Nesta versão, a consulta é manual; ainda não há sincronização em segundo plano nem associação automática ao histórico de clientes.</p>
         </>
       )}

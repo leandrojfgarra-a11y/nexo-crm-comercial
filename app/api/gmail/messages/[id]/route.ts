@@ -11,7 +11,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const { id } = await params
     if (!/^[a-zA-Z0-9_-]{1,200}$/.test(id)) return jsonError('Identificador de mensagem inválido.', 400)
     const context = await loadGmailConnection()
+    if (!context.connection || context.connection.company_id !== context.companyId) return jsonError('Conexão Gmail indisponível para a empresa atual.', 403)
     const message = await gmailFetch<GmailMessage>(context, `messages/${encodeURIComponent(id)}?format=full`)
+    if (message.id !== id) return jsonError('Mensagem não encontrada.', 404)
     return Response.json({ ok: true, message: {
       id: message.id, threadId: message.threadId,
       from: getHeader(message.payload?.headers, 'From'), to: getHeader(message.payload?.headers, 'To'),

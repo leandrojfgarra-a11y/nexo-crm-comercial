@@ -1,4 +1,3 @@
-import { PageHeader } from '@/components/ui'
 import { GmailWorkspace } from '@/components/gmail-workspace'
 import { getGmailContext, getGmailOAuthConfig } from '@/lib/gmail/server'
 import { TenantContextError } from '@/lib/tenant/context'
@@ -30,8 +29,5 @@ export default async function EmailPage({ searchParams }: { searchParams: Promis
       : 'lookup-failed'
   }
 
-  return <div>
-    <PageHeader eyebrow="Relacionamento · E-mail" title="Central de E-mails" subtitle="Gerencie a caixa de entrada e envie mensagens pela conta Google conectada." />
-    <GmailWorkspace email={email} configured={configured} lookupState={lookupState} notice={query.gmail ?? ''} />
-  </div>
+  return <GmailWorkspace email={email} configured={configured} lookupState={lookupState} notice={query.gmail ?? ''} />
 }
