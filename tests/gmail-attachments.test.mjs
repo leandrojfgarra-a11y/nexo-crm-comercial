@@ -17,6 +17,7 @@ import {
 } from '../lib/gmail/attachments.mjs'
 import { buildGmailQuery } from '../lib/gmail/message-list.mjs'
 import { buildGmailMimeMessage } from '../lib/gmail/message-mime.mjs'
+import { buildForwardedQuote, getForwardSubject } from '../lib/gmail/forwarding.mjs'
 
 test('coleta anexos em estruturas MIME aninhadas e limita a travessia', () => {
   const payload = { parts: [{ mimeType: 'multipart/mixed', parts: [{ filename: 'invoice.xml', mimeType: 'application/xml', body: { attachmentId: 'xml-1', size: 123 } }, { parts: [{ filename: 'ledger.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: { attachmentId: 'sheet-2', size: 4096 } }] }] }] }
@@ -45,6 +46,28 @@ test('attachment references preserve nested MIME ownership for external and inli
   assert.equal(resolveGmailAttachment(deep, deepFile.fileRef).part.partId, 'leaf')
   assert.doesNotMatch(gmailAttachmentMetadataFields, /body\(data/)
   assert.match(gmailAttachmentContentFields, /body\(data,attachmentId,size\)/)
+})
+
+test('referências de anexos sobrevivem a mudanças de caminho, mas permanecem presas à mensagem e à parte MIME', () => {
+  const original = { parts: [{ mimeType: 'multipart/related', parts: [{ partId: '0.1', filename: 'documento fiscal com nome longo.xml', mimeType: 'application/xml', body: { attachmentId: 'id-original', size: 40 } }] }] }
+  const messageId = 'gmail-message-123'
+  const item = collectGmailAttachments(original, 0, [], [], messageId)[0]
+  const reordered = { parts: [{ mimeType: 'multipart/alternative', parts: [{ mimeType: 'text/plain', body: { data: 'ignored' } }, original.parts[0].parts[0]] }] }
+  assert.equal(resolveGmailAttachment(reordered, item.fileRef, messageId)?.part.filename, 'documento fiscal com nome longo.xml')
+  assert.equal(resolveGmailAttachment(reordered, item.fileRef, 'another-message'), null)
+  assert.equal(resolveGmailAttachment({ parts: [{ partId: '0.1', filename: 'outro.xml', mimeType: 'application/xml', body: { attachmentId: 'id-original', size: 40 } }] }, item.fileRef, messageId), null)
+  const bodyOnly = { mimeType: 'multipart/mixed', parts: [{ mimeType: 'text/plain', body: { data: 'body' } }, { mimeType: 'text/html', body: { data: 'body' } }, { partId: 'inline', filename: 'assinatura.png', mimeType: 'image/png', headers: [{ name: 'Content-ID', value: '<sig>' }], body: { attachmentId: 'cid-image', size: 2 } }] }
+  assert.deepEqual(collectGmailAttachments(bodyOnly), [])
+})
+
+test('forward prepara assunto e citação sem enviar automaticamente', () => {
+  assert.equal(getForwardSubject('Fwd: Proposta'), 'Fwd: Proposta')
+  assert.equal(getForwardSubject('Proposta'), 'Fwd: Proposta')
+  const quote = buildForwardedQuote({ from: 'cliente@example.test', to: 'crm@example.test', date: '2026-11-30', subject: 'Contrato', body: 'Texto original' })
+  assert.match(quote, /De: cliente@example\.test/)
+  assert.match(quote, /Para: crm@example\.test/)
+  assert.match(quote, /Data: 2026-11-30/)
+  assert.match(quote, /Texto original/)
 })
 
 test('normaliza nome, tamanho e bloqueia formatos executáveis ou arquivos grandes', () => {
@@ -85,8 +108,9 @@ test('attachment API preserves company and exact message-part checks for receive
   const messageRoute = await readFile(new URL('../app/api/gmail/messages/[id]/route.ts', import.meta.url), 'utf8')
   assert.match(route, /context\.connection\.company_id !== context\.companyId/)
   assert.match(route, /message\.id !== id/)
-  assert.match(route, /resolveGmailAttachment\(message\.payload, reference\)/)
+  assert.match(route, /resolveGmailAttachment\(message\.payload, reference, id\)/)
   assert.match(route, /if \(!resolved\) return jsonError\('Anexo n.o pertence a esta mensagem\.'/)
+  assert.match(route, /reference\.messageId && reference\.messageId !== id/)
   assert.match(route, /if \(resolved\.attachmentId\)/)
   assert.match(route, /attachments\/\$\{encodeURIComponent\(resolved\.attachmentId\)\}/)
   assert.match(route, /resolved\.inlineData/)

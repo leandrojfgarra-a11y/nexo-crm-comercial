@@ -17,4 +17,5 @@ desktop.ini
 SCRIPT.txt
 .vercel
 .env*
+/public/gmail-spreadsheet-preview.worker.js
 /bkp/

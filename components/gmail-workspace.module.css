@@ -385,6 +385,13 @@
 .readingPane { min-width: 0; padding: clamp(1rem, 2.2vw, 1.5rem); }
 .readingHeader { display: grid; gap: 0.85rem; border-bottom: 1px solid var(--border); padding-bottom: 1rem; }
 .readingTitleLine { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+.messageActions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.messageActions .replyButton, .messageActions .forwardButton, .messageActions .readerBackButton { display: inline-flex; min-height: 28px; height: 28px; align-items: center; gap: 4px; border-radius: 7px; padding: 0 7px; font-size: 12px; line-height: 1; white-space: nowrap; }
+.messageActions .icon { width: 13px; height: 13px; flex: 0 0 13px; }
+.messageActions .forwardButton { border-color: #86efac; background: #dcfce7; color: #166534; }
+.messageActions .forwardButton:hover { background: #bbf7d0; }
+.messageActions .readerBackButton { border-color: #cbd5e1; background: #e2e8f0; color: #475569; }
+.messageActions .readerBackButton:hover { background: #cbd5e1; }
 .readingSubject { min-width: 0; margin: 0; color: var(--text); font-size: 1.12rem; font-weight: 750; line-height: 1.35; overflow-wrap: anywhere; }
 .messageMeta { display: grid; gap: 0.35rem; color: var(--text-muted); font-size: 0.78rem; overflow-wrap: anywhere; }
 .messageMeta p { margin: 0; }
@@ -672,6 +679,10 @@
 :global(.dark-theme) .mailPanel .messageRow { border-color: #334155; background: #172235; }
 :global(.dark-theme) .mailPanel .messageRowSelected { border-color: #3b82f6; background: #193451; }
 :global(.dark-theme) .mailPanel .senderAvatar.avatarBlue, :global(.dark-theme) .mailPanel .readerSenderAvatar.avatarBlue { background: #193451; color: #93c5fd; }
+:global(.dark-theme) .messageActions .forwardButton { border-color: #276749; background: #163c32; color: #86efac; }
+:global(.dark-theme) .messageActions .forwardButton:hover { background: #1d4d3d; }
+:global(.dark-theme) .messageActions .readerBackButton { border-color: #475569; background: #263548; color: #cbd5e1; }
+:global(.dark-theme) .messageActions .readerBackButton:hover { background: #334155; }
 :global(.dark-theme) .mailPanel .senderAvatar.avatarPurple, :global(.dark-theme) .mailPanel .readerSenderAvatar.avatarPurple { background: #3b2b52; color: #d8b4fe; }
 :global(.dark-theme) .mailPanel .senderAvatar.avatarGreen, :global(.dark-theme) .mailPanel .readerSenderAvatar.avatarGreen { background: #163c32; color: #86efac; }
 :global(.dark-theme) .mailPanel .senderAvatar.avatarOrange, :global(.dark-theme) .mailPanel .readerSenderAvatar.avatarOrange { background: #3d3220; color: #fbbf24; }

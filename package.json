@@ -4,13 +4,17 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "predev": "npm run build:gmail-preview-worker",
     "build": "next build",
+    "prebuild": "npm run build:gmail-preview-worker",
+    "build:gmail-preview-worker": "node scripts/build-gmail-preview-worker.mjs",
     "start": "next start",
     "lint": "eslint"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.118.0",
+    "fflate": "^0.8.3",
     "next": "16.3.1",
     "pdfkit": "^0.20.2",
     "react": "19.2.8",
@@ -24,6 +28,7 @@
     "@types/pdfkit": "^0.17.7",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "esbuild": "^0.28.2",
     "eslint": "^9",
     "eslint-config-next": "16.3.1",
     "tailwindcss": "^4",

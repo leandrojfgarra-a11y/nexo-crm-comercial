@@ -15,7 +15,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const message = await gmailFetch<GmailMessage>(context, `messages/${encodeURIComponent(id)}?${query}`)
     if (message.id !== id) return jsonError('Mensagem não encontrada.', 404)
     const reference = decodeAttachmentRef(attachmentId)!
-    const resolved = resolveGmailAttachment(message.payload, reference)
+    if (reference.messageId && reference.messageId !== id) return jsonError('Referência do anexo não pertence a esta mensagem.', 404)
+    const resolved = resolveGmailAttachment(message.payload, reference, id)
     if (!resolved) return jsonError('Anexo não pertence a esta mensagem.', 404)
     const filename = sanitizeAttachmentName(resolved.part.filename)
     const extension = filename.includes('.') ? filename.split('.').pop()!.toLowerCase() : ''
@@ -30,7 +31,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       if (!inlineData) {
         const content = await gmailFetch<GmailMessage>(context, `messages/${encodeURIComponent(id)}?format=full&fields=${encodeURIComponent(gmailAttachmentContentFields)}`)
         if (content.id !== id) return jsonError('Mensagem não encontrada.', 404)
-        const contentPart = resolveGmailAttachment(content.payload, reference)
+        const contentPart = resolveGmailAttachment(content.payload, reference, id)
         if (!contentPart || contentPart.attachmentId || !contentPart.inlineData) return jsonError('O Gmail não retornou o conteúdo do anexo.', 502)
         inlineData = contentPart.inlineData
         inlineSize = inlineSize ?? contentPart.part.body?.size

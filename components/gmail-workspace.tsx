@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { getGmailConnectState } from '@/lib/gmail/connect-state.mjs'
 import { createDebouncedTask, createLatestRequestGate, createPageLedger, getAvatarColor, getAvatarContact, getKnownPage, recordPageResponse, resetPageLedger } from '@/lib/gmail/message-list.mjs'
 import { formatAttachmentBytes, MAX_GMAIL_UPLOAD_BYTES, validateOutgoingAttachment } from '@/lib/gmail/attachments.mjs'
+import { buildForwardedQuote, getForwardSubject } from '@/lib/gmail/forwarding.mjs'
 import styles from './gmail-workspace.module.css'
 
 type Folder = 'inbox' | 'sent' | 'starred' | 'important' | 'all' | 'spam'
@@ -15,12 +16,13 @@ type FolderCounts = Partial<Record<Folder, FolderCount>>
 type PageLedger = { pageSize: number; pageIndex: number; tokens: Array<string | null>; nextPageToken: string | null; totalEstimate: number | null }
 type MailQuery = { query: string; folder: Folder; field: SearchField; period: SearchPeriod; after: string; before: string; category: GmailCategory; pageSize: number }
 type LoadOptions = MailQuery & { pageIndex: number; pageToken: string | null }
-type GmailIconName = Folder | 'mail' | 'compose' | 'refresh' | 'signature' | 'disconnect' | 'search' | 'reply' | 'clear' | 'attachment' | 'primary' | 'promotions' | 'social' | 'updates' | 'forums'
+type GmailIconName = Folder | 'mail' | 'compose' | 'refresh' | 'signature' | 'disconnect' | 'search' | 'reply' | 'forward' | 'back' | 'close' | 'clear' | 'attachment' | 'primary' | 'promotions' | 'social' | 'updates' | 'forums'
 type MailSummary = { id: string; threadId: string; snippet: string; from: string; to: string; subject: string; date: string; hasAttachments?: boolean; attachmentCount?: number; category?: GmailCategory | null }
 type MailAttachment = { fileRef: string; partId: string; attachmentId: string | null; filename: string; extension: string; mimeType: string; size: number | null; previewable: boolean }
 type MailDetail = MailSummary & { body: string; rfcMessageId?: string; references?: string; attachments: MailAttachment[] }
 type SpreadsheetPreview = { name: string; rows: string[][] }[]
 type AttachmentPreview = { file: MailAttachment; url?: string; text?: string; sheets?: SpreadsheetPreview; truncated?: boolean; error?: string; loading: boolean }
+type ComposeMode = 'new' | 'reply' | 'forward'
 const defaultSignature = 'Leandro Silva\nComercial | Analista de Vendas\nGarra Automação Comercial\nWhatsApp: +55 (32) 99847-8061\nE-mail: leandrojf.garra@gmail.com'
 
 const folders: Array<{ id: Folder; label: string; icon: Folder }> = [
@@ -33,7 +35,7 @@ const folders: Array<{ id: Folder; label: string; icon: Folder }> = [
 ]
 const attachmentKindClass: Record<string, string> = {
   pdf: 'attachmentKindPdf', xls: 'attachmentKindSheet', xlsx: 'attachmentKindSheet', csv: 'attachmentKindCsv',
-  txt: 'attachmentKindText', xml: 'attachmentKindXml', zip: 'attachmentKindArchive',
+  txt: 'attachmentKindText', xml: 'attachmentKindXml', zip: 'attachmentKindArchive', doc: 'attachmentKindWord', docx: 'attachmentKindWord',
   jpg: 'attachmentKindImage', jpeg: 'attachmentKindImage', png: 'attachmentKindImage', gif: 'attachmentKindImage', webp: 'attachmentKindImage',
 }
 
@@ -60,6 +62,9 @@ const iconPaths: Record<GmailIconName, ReactNode> = {
   search: <><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></>,
   clear: <><path d="m6 6 12 12M18 6 6 18"/></>,
   reply: <><path d="m9 7-6 5 6 5"/><path d="M3 12h10a7 7 0 0 1 7 7v1"/></>,
+  forward: <><path d="m15 17 5-5-5-5"/><path d="M20 12H9a6 6 0 0 0-6 6v1"/></>,
+  back: <><path d="m15 18-6-6 6-6"/><path d="M9 12h12"/></>,
+  close: <><path d="m6 6 12 12M18 6 6 18"/></>,
   attachment: <><path d="m21.4 11.05-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></>,
   primary: <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></>,
   promotions: <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/>,
@@ -74,7 +79,7 @@ function GmailIcon({ name, className }: { name: GmailIconName; className?: strin
 
 function AttachmentTypeIcon({ extension }: { extension: string }) {
   const ext = extension.toLowerCase()
-  const kind = ['xls', 'xlsx'].includes(ext) ? 'sheet' : ext === 'csv' ? 'csv' : ['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'xml' ? 'xml' : ext === 'zip' ? 'archive' : ext === 'txt' ? 'text' : ext === 'pdf' ? 'pdf' : 'file'
+  const kind = ['xls', 'xlsx'].includes(ext) ? 'sheet' : ext === 'csv' ? 'csv' : ['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'xml' ? 'xml' : ext === 'zip' ? 'archive' : ['doc', 'docx'].includes(ext) ? 'word' : ext === 'txt' ? 'text' : ext === 'pdf' ? 'pdf' : 'file'
   const drawing: Record<string, ReactNode> = {
     pdf: <><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M8 13h8M8 16h6"/></>,
     sheet: <><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16M15 4v16M4 15h16"/></>,
@@ -83,6 +88,7 @@ function AttachmentTypeIcon({ extension }: { extension: string }) {
     xml: <><path d="m8 7-4 5 4 5M16 7l4 5-4 5M14 5l-4 14"/></>,
     archive: <><path d="M4 7h16v13H4zM3 4h18v3H3z"/><path d="M12 7v2m0 2v2m0 2v2"/></>,
     text: <><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M8 13h8M8 16h8"/></>,
+    word: <><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M8 12l1.1 5 1.5-3.3 1.5 3.3 1.1-5"/></>,
     file: <><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M8 13h8"/></>,
   }
   return <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={styles.attachmentGlyph}>{drawing[kind]}</svg>
@@ -147,6 +153,12 @@ function senderInitials(value: string) {
   return (initials || '?').toLocaleUpperCase('pt-BR')
 }
 
+function senderAvatarClass(contact: string) {
+  const color = getAvatarColor(contact)
+  const className = `avatar${color.charAt(0).toUpperCase()}${color.slice(1)}`
+  return styles[className] || styles.avatarBlue
+}
+
 function formatXmlText(value: string) {
   let indent = 0
   return value.replace(/>\s*</g, '>\n<').split(/\r?\n/).map(line => {
@@ -190,6 +202,12 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [compose, setCompose] = useState(false)
+  const [composeMode, setComposeMode] = useState<ComposeMode>('new')
+  const [composeRevision, setComposeRevision] = useState(0)
+  const [forwardSubject, setForwardSubject] = useState('')
+  const [editorDirty, setEditorDirty] = useState(false)
+  const [forwardLoadingAttachments, setForwardLoadingAttachments] = useState(false)
+  const [forwardAttachmentError, setForwardAttachmentError] = useState('')
   const [replyDraft, setReplyDraft] = useState<{ to: string; subject: string; threadId: string; inReplyTo: string; references: string } | null>(null)
   const [replyQuote, setReplyQuote] = useState('')
   const [sending, setSending] = useState(false)
@@ -213,6 +231,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   const attachmentInputRef = useRef<HTMLInputElement>(null)
   const spreadsheetWorkerRef = useRef<Worker | null>(null)
   const previewRequestRef = useRef(0)
+  const forwardAttachmentAbortRef = useRef<AbortController | null>(null)
   const listRequestGate = useRef(createLatestRequestGate())
   const listAbort = useRef<AbortController | null>(null)
   const queryRef = useRef<MailQuery>({ query: '', folder: 'inbox', field: 'all', period: 'any', after: '', before: '', category: 'primary', pageSize: 10 })
@@ -368,7 +387,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
       const response = await fetch('/api/gmail/send', { method: 'POST', body: payload })
       const data = await response.json() as { ok?: boolean; error?: string; message?: string }
       if (!response.ok || !data.ok) throw new Error(data.error || 'Não foi possível enviar o e-mail.')
-      setSuccess(data.message || 'E-mail enviado.'); setCompose(false); setReplyDraft(null); setReplyQuote(''); setBody(''); setAttachments([]); formElement.reset()
+      setSuccess(data.message || 'E-mail enviado.'); setCompose(false); setComposeMode('new'); setReplyDraft(null); setReplyQuote(''); setForwardSubject(''); setBody(''); setAttachments([]); setEditorDirty(false); setForwardAttachmentError(''); formElement.reset()
       if (folder === 'sent') firstPage({ folder: 'sent' })
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Falha ao enviar e-mail.') }
     finally { setSending(false) }
@@ -387,11 +406,34 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
   }
 
   function startCompose() {
+    forwardAttachmentAbortRef.current?.abort()
+    setComposeRevision(value => value + 1)
+    setComposeMode('new')
     setReplyDraft(null)
     setReplyQuote('')
+    setForwardSubject('')
     setBody('')
     setAttachments([])
+    setForwardAttachmentError('')
+    setEditorDirty(false)
     setCompose(true)
+  }
+
+  function dismissCompose(returnToList = false) {
+    if (sending) return
+    if (editorDirty && !window.confirm('Descartar a mensagem que está sendo editada?')) return
+    forwardAttachmentAbortRef.current?.abort()
+    setForwardLoadingAttachments(false)
+    setCompose(false)
+    setComposeMode('new')
+    setReplyDraft(null)
+    setReplyQuote('')
+    setForwardSubject('')
+    setBody('')
+    setAttachments([])
+    setEditorDirty(false)
+    setForwardAttachmentError('')
+    if (returnToList) { setSelected(null); setMobileReading(false) }
   }
 
   function beginGoogleConnect(event: MouseEvent<HTMLAnchorElement>) {
@@ -410,12 +452,70 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
       return
     }
     const subject = /^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`
+    forwardAttachmentAbortRef.current?.abort()
+    setComposeRevision(value => value + 1)
+    setComposeMode('reply')
     setReplyDraft({ to: recipient, subject, threadId: selected.threadId, inReplyTo: selected.rfcMessageId ?? '', references: [selected.references, selected.rfcMessageId].filter(Boolean).join(' ') })
+    setForwardSubject('')
     const quote = selected.body.split('\n').map(line => `> ${line}`).join('\n')
     setReplyQuote(`Em ${dateLabel(selected.date)}, ${selected.from} escreveu:\n${quote}`)
     setBody('')
     setAttachments([])
+    setForwardAttachmentError('')
+    setEditorDirty(true)
     setCompose(true)
+  }
+
+  async function startForward() {
+    if (!selected) return
+    forwardAttachmentAbortRef.current?.abort()
+    const controller = new AbortController()
+    forwardAttachmentAbortRef.current = controller
+    setComposeRevision(value => value + 1)
+    setComposeMode('forward')
+    setReplyDraft(null)
+    setForwardSubject(getForwardSubject(selected.subject))
+    setReplyQuote(buildForwardedQuote({ from: selected.from, to: selected.to, date: dateLabel(selected.date), subject: selected.subject, body: selected.body }))
+    setBody('')
+    setAttachments([])
+    setForwardAttachmentError('')
+    setEditorDirty(true)
+    setCompose(true)
+
+    const originals = selected.attachments
+    if (!originals.length) return
+    const knownSizes = originals.map(file => file.size)
+    if (knownSizes.every((size): size is number => Number.isFinite(size)) && knownSizes.reduce((sum, size) => sum + size, 0) > MAX_GMAIL_UPLOAD_BYTES) {
+      setForwardAttachmentError('Os anexos originais juntos excedem o limite de envio de 3 MiB. Nenhum foi carregado; baixe a mensagem e escolha manualmente os arquivos que cabem no limite.')
+      return
+    }
+
+    setForwardLoadingAttachments(true)
+    try {
+      const outgoing: File[] = []
+      let totalBytes = 0
+      for (const file of originals) {
+        const response = await fetch(`/api/gmail/messages/${encodeURIComponent(selected.id)}/attachments/${encodeURIComponent(file.fileRef)}`, { cache: 'no-store', signal: controller.signal })
+        if (!response.ok) {
+          const data = await response.json().catch(() => null) as { error?: string } | null
+          throw new Error(data?.error || `Não foi possível carregar ${file.filename} para encaminhar.`)
+        }
+        const blob = await response.blob()
+        if (!blob.size || blob.size > MAX_GMAIL_UPLOAD_BYTES || totalBytes + blob.size > MAX_GMAIL_UPLOAD_BYTES) {
+          throw new Error('Os anexos originais juntos excedem o limite de envio de 3 MiB. Nenhum foi incluído; baixe a mensagem e escolha manualmente os arquivos que cabem no limite.')
+        }
+        const outgoingFile = new File([blob], file.filename, { type: file.mimeType || 'application/octet-stream', lastModified: Date.now() })
+        const validation = validateOutgoingAttachment(outgoingFile)
+        if (validation.error) throw new Error(`Não foi possível encaminhar ${file.filename}: ${validation.error}`)
+        totalBytes += outgoingFile.size
+        outgoing.push(outgoingFile)
+      }
+      if (!controller.signal.aborted) setAttachments(outgoing)
+    } catch (cause) {
+      if (!controller.signal.aborted) setForwardAttachmentError(cause instanceof Error ? cause.message : 'Não foi possível carregar os anexos originais.')
+    } finally {
+      if (!controller.signal.aborted) setForwardLoadingAttachments(false)
+    }
   }
 
   function addAttachments(files: FileList | null) {
@@ -431,6 +531,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
       next.push(file)
     }
     setAttachments(next)
+    if (next.length > attachments.length) setEditorDirty(true)
     if (attachmentInputRef.current) attachmentInputRef.current.value = ''
   }
 
@@ -465,20 +566,20 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
         setAttachmentPreview({ file, loading: false, text, truncated: blob.size > 1_000_000 })
         return
       }
-      if (['csv', 'xls', 'xlsx'].includes(extension)) {
+      if (['csv', 'xls', 'xlsx', 'docx'].includes(extension)) {
         const buffer = await blob.arrayBuffer()
-        const worker = new Worker(new URL('./gmail-spreadsheet-preview.worker.ts', import.meta.url), { type: 'module' })
+        const worker = new Worker('/gmail-spreadsheet-preview.worker.js', { type: 'module' })
         spreadsheetWorkerRef.current = worker
-        const result = await new Promise<{ sheets?: SpreadsheetPreview; truncated?: boolean; error?: string }>((resolve, reject) => {
+        const result = await new Promise<{ sheets?: SpreadsheetPreview; text?: string; truncated?: boolean; error?: string }>((resolve, reject) => {
           const timeout = window.setTimeout(() => reject(new Error('A planilha levou mais que o limite seguro para abrir. Baixe o arquivo para consultar.')), 8000)
           worker.onmessage = event => { window.clearTimeout(timeout); resolve(event.data) }
           worker.onerror = () => { window.clearTimeout(timeout); reject(new Error('Não foi possível processar esta planilha.')) }
-          worker.postMessage({ bytes: buffer, csv: extension === 'csv' }, [buffer])
+          worker.postMessage({ bytes: buffer, csv: extension === 'csv', docx: extension === 'docx' }, [buffer])
         })
         if (requestId !== previewRequestRef.current) { worker.terminate(); return }
         worker.terminate(); spreadsheetWorkerRef.current = null
-        if (result.error || !result.sheets) throw new Error(result.error || 'Não foi possível ler esta planilha.')
-        setAttachmentPreview({ file, loading: false, sheets: result.sheets, truncated: result.truncated })
+        if (result.error || (!result.sheets && result.text === undefined)) throw new Error(result.error || 'Não foi possível ler este arquivo.')
+        setAttachmentPreview({ file, loading: false, ...(result.sheets ? { sheets: result.sheets } : { text: result.text }), truncated: result.truncated })
         return
       }
       setAttachmentPreview({ file, loading: false })
@@ -646,25 +747,31 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
 
           {compose && <section className={styles.composePanel} aria-labelledby="gmail-compose-title">
             <header className={styles.composeHeader}>
+              <div className={styles.composeNavigation}>
+                <button type="button" onClick={() => dismissCompose(false)} className={styles.composeNavBack} aria-label="Voltar à mensagem"> <GmailIcon name="back" className={styles.icon} />Voltar</button>
+                <button type="button" onClick={() => dismissCompose(true)} className={styles.composeNavClose} aria-label="Fechar editor"><GmailIcon name="close" className={styles.icon} />Fechar</button>
+              </div>
               <div className={styles.composeHeaderCopy}>
-                <p className={styles.eyebrow}>{replyDraft ? 'Resposta' : 'Nova mensagem'}</p>
-                <h2 id="gmail-compose-title" className={styles.sectionTitle}>{replyDraft ? 'Responder e-mail' : 'Escrever e-mail'}</h2>
+                <p className={styles.eyebrow}>{composeMode === 'reply' ? 'Resposta' : composeMode === 'forward' ? 'Encaminhamento' : 'Nova mensagem'}</p>
+                <h2 id="gmail-compose-title" className={styles.sectionTitle}>{composeMode === 'reply' ? 'Responder e-mail' : composeMode === 'forward' ? 'Encaminhar e-mail' : 'Escrever e-mail'}</h2>
               </div>
               <span className={styles.recipientPill}>Enviado por {email}</span>
             </header>
-            <form onSubmit={send} className={styles.composeForm}>
+            <form key={composeRevision} onSubmit={send} className={styles.composeForm}>
+              {forwardLoadingAttachments && <p role="status" className={styles.forwardAttachmentStatus}>Carregando os anexos originais para o encaminhamento…</p>}
+              {forwardAttachmentError && <div role="alert" className={styles.forwardAttachmentError}><p>{forwardAttachmentError}</p><button type="button" onClick={() => { setForwardAttachmentError(''); setAttachments([]) }}>Continuar sem os anexos originais</button></div>}
               <div className={styles.fieldGrid}>
                 <label className={styles.fieldLabel}>Para
-                  <input name="to" type="email" required maxLength={254} defaultValue={replyDraft?.to ?? ''} placeholder="nome@empresa.com.br" className={styles.field} />
+                  <input name="to" type="email" required maxLength={254} defaultValue={replyDraft?.to ?? ''} placeholder="nome@empresa.com.br" className={styles.field} disabled={forwardLoadingAttachments} onChange={() => setEditorDirty(true)} />
                 </label>
                 <label className={styles.fieldLabel}>Assunto
-                  <input name="subject" required maxLength={998} defaultValue={replyDraft?.subject ?? ''} placeholder="Assunto da mensagem" className={styles.field} />
+                  <input name="subject" required maxLength={998} defaultValue={replyDraft?.subject ?? (composeMode === 'forward' ? forwardSubject : '')} placeholder="Assunto da mensagem" className={styles.field} disabled={forwardLoadingAttachments} onChange={() => setEditorDirty(true)} />
                 </label>
               </div>
               <div className={styles.editor}>
                 <div className={styles.attachmentPicker}>
                   <input ref={attachmentInputRef} type="file" multiple accept=".pdf,.xml,.zip,.xls,.xlsx,.csv,.doc,.docx,.png,.jpg,.jpeg,.gif,.webp" onChange={event => addAttachments(event.currentTarget.files)} className={styles.srOnly} aria-label="Selecionar anexos" />
-                  <button type="button" onClick={() => attachmentInputRef.current?.click()} disabled={sending} className={styles.attachmentTrigger}><GmailIcon name="attachment" className={styles.icon} /> Anexar arquivos</button>
+                  <button type="button" onClick={() => attachmentInputRef.current?.click()} disabled={sending || forwardLoadingAttachments} className={styles.attachmentTrigger}><GmailIcon name="attachment" className={styles.icon} /> Anexar arquivos</button>
                   {attachments.length > 0 && <span className={styles.attachmentSelectionSummary}>{attachments.length} arquivo(s) · {formatAttachmentBytes(attachments.reduce((sum, file) => sum + file.size, 0))}</span>}
                   {attachments.length > 0 && <ul className={styles.attachmentList} aria-label={`${attachments.length} anexos selecionados`}>
                     {attachments.map((file, index) => <li className={styles.attachmentItem} key={`${file.name}-${file.lastModified}-${index}`}><span><strong>{file.name}</strong><small>{formatAttachmentBytes(file.size)}</small></span><button type="button" disabled={sending} aria-label={`Remover ${file.name}`} onClick={() => setAttachments(current => current.filter((_, itemIndex) => itemIndex !== index))}>Remover</button></li>)}
@@ -678,14 +785,14 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
                   <button type="button" onClick={() => insertAtCursor('\n────────────\n')} className={styles.toolButton}>Divisor</button>
                 </div>
                 <label className="sr-only" htmlFor="gmail-message-body">Mensagem</label>
-                <textarea ref={bodyRef} id="gmail-message-body" value={body} onChange={event => setBody(event.target.value)} required maxLength={100000} rows={12} placeholder="Escreva sua mensagem…" className={styles.bodyField} />
+                <textarea ref={bodyRef} id="gmail-message-body" value={body} onChange={event => { setBody(event.target.value); setEditorDirty(true) }} required maxLength={100000} rows={12} placeholder="Escreva sua mensagem…" className={styles.bodyField} disabled={forwardLoadingAttachments} />
                 {(signature || signatureLogo) && <div className={styles.signatureAutoPreview}><p className={`mb-3 ${styles.helperText}`}>Prévia da assinatura automática</p><SignaturePreview signature={signature} logo={signatureLogo} /></div>}
               </div>
               <div className={styles.composeFooter}>
                 <p className={styles.helperText}>Texto simples com suporte a listas. O envio acontece somente quando você clicar em enviar.</p>
                 <div className={styles.composeActions}>
                   <span className={styles.counter}>{body.length.toLocaleString('pt-BR')}/100.000</span>
-                <button type="submit" disabled={sending || !body.trim()} aria-busy={sending} className={`${styles.primaryButton} ${styles.sendButton}`}>{sending ? 'Enviando…' : 'Enviar e-mail'}</button>
+                <button type="submit" disabled={sending || forwardLoadingAttachments || Boolean(forwardAttachmentError) || !body.trim()} aria-busy={sending || forwardLoadingAttachments} className={`${styles.primaryButton} ${styles.sendButton}`}>{sending ? 'Enviando…' : 'Enviar e-mail'}</button>
                 </div>
               </div>
             </form>
@@ -693,7 +800,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
 
           <section className={styles.mailPanel} aria-label="Central de e-mails">
             <aside className={styles.folderSidebar}>
-              <button type="button" onClick={() => compose ? (setCompose(false), setReplyDraft(null), setBody(''), setAttachments([])) : startCompose()} className={`${styles.primaryButton} ${styles.composeButton}`}>
+              <button type="button" onClick={() => compose ? dismissCompose(true) : startCompose()} className={`${styles.primaryButton} ${styles.composeButton}`}>
                 <GmailIcon name="compose" className={styles.icon} />{compose ? 'Fechar editor' : 'Escrever e-mail'}
               </button>
               <p className={styles.folderHeading}>Pastas</p>
@@ -731,7 +838,7 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
                   <div className={styles.messageRows}>
                     {!messages.length ? <div className={styles.emptyState}>{loading ? <span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span> : <span className={styles.emptyIcon}><GmailIcon name="mail" className={styles.icon} /></span>}<p className={styles.emptyTitle}>{loading ? 'Carregando mensagens…' : 'Nenhuma mensagem encontrada'}</p><p className={styles.emptyText}>{loading ? 'Consultando a pesquisa no Gmail.' : `Tente outra busca ou atualize ${activeFolder.toLowerCase()}.`}</p></div> : messages.map(message => {
                       const contact = folder === 'sent' ? message.to : message.from
-                      const avatarClass = styles[`avatar${getAvatarColor(getAvatarContact(message, folder))}`]
+                      const avatarClass = senderAvatarClass(getAvatarContact(message, folder))
                       return <button type="button" key={message.id} onClick={() => void openMessage(message.id)} aria-pressed={selected?.id === message.id} className={`${styles.messageRow} ${selected?.id === message.id ? styles.messageRowSelected : ''}`}>
                         <span className={`${styles.senderAvatar} ${avatarClass}`} aria-hidden="true">{senderInitials(contact)}</span>
                         <span className={styles.messageContent}><span className={styles.messageSenderLine}><span className={styles.messageSender} title={contact}>{senderName(contact)}</span><span className={styles.messageDate}>{dateCompact(message.date)}</span></span>
@@ -755,8 +862,15 @@ export function GmailWorkspace({ email, configured, lookupState, notice }: { ema
                   {selected ? <div className={styles.messageReader}>
                     <header className={styles.readingHeader}>
                       <button type="button" className={styles.backToList} onClick={() => setMobileReading(false)}>← Voltar à lista</button>
-                      <div className={styles.readingTitleLine}><h2 className={styles.readingSubject}>{selected.subject || '(Sem assunto)'}</h2><button type="button" onClick={startReply} className={`${styles.secondaryButton} ${styles.replyButton}`}><GmailIcon name="reply" className={styles.icon} />Responder</button></div>
-                      <div className={styles.messageMeta}><div className={`${styles.readerSenderAvatar} ${styles[`avatar${getAvatarColor(getAvatarContact(selected, folder))}`]}`} aria-hidden="true">{senderInitials(folder === 'sent' ? selected.to : selected.from)}</div><div className={styles.readerDetails}><p className={styles.readerSender}>{senderName(folder === 'sent' ? selected.to : selected.from)}</p><p><strong>De:</strong> {selected.from}</p><p><strong>Para:</strong> {selected.to}</p></div><time className={styles.readerDate} dateTime={selected.date}>{dateLabel(selected.date)}</time></div>
+                      <div className={styles.readingTitleLine}>
+                        <h2 className={styles.readingSubject}>{selected.subject || '(Sem assunto)'}</h2>
+                        <div className={styles.messageActions} aria-label="Ações da mensagem">
+                          <button type="button" onClick={startReply} className={`${styles.secondaryButton} ${styles.replyButton}`}><GmailIcon name="reply" className={styles.icon} />Responder</button>
+                          <button type="button" onClick={() => void startForward()} className={`${styles.secondaryButton} ${styles.forwardButton}`}><GmailIcon name="forward" className={styles.icon} />Encaminhar</button>
+                          <button type="button" onClick={() => { setSelected(null); setMobileReading(false) }} className={`${styles.secondaryButton} ${styles.readerBackButton}`}><GmailIcon name="back" className={styles.icon} />Voltar</button>
+                        </div>
+                      </div>
+                      <div className={styles.messageMeta}><div className={`${styles.readerSenderAvatar} ${senderAvatarClass(getAvatarContact(selected, folder))}`} aria-hidden="true">{senderInitials(folder === 'sent' ? selected.to : selected.from)}</div><div className={styles.readerDetails}><p className={styles.readerSender}>{senderName(folder === 'sent' ? selected.to : selected.from)}</p><p><strong>De:</strong> {selected.from}</p><p><strong>Para:</strong> {selected.to}</p></div><time className={styles.readerDate} dateTime={selected.date}>{dateLabel(selected.date)}</time></div>
                     </header>
                     {!openingMessage && selected.attachments.length > 0 && <section className={styles.receivedAttachments} aria-label={`${selected.attachments.length} anexos recebidos`}><h3>Anexos ({selected.attachments.length})</h3><ul className={styles.attachmentList}>{selected.attachments.map(file => { const href = `/api/gmail/messages/${encodeURIComponent(selected.id)}/attachments/${encodeURIComponent(file.fileRef)}`; const kind = styles[attachmentKindClass[file.extension.toLowerCase()] || 'attachmentKindOther']; return <li className={styles.attachmentItem} key={file.fileRef}><button type="button" className={styles.attachmentCardOpen} onClick={() => void openAttachmentPreview(file)}><span className={`${styles.attachmentFileIcon} ${kind}`} aria-hidden="true"><AttachmentTypeIcon extension={file.extension} /></span><span className={styles.attachmentFileMeta}><strong title={file.filename}>{file.filename}</strong><small>{file.extension.toUpperCase() || file.mimeType} · {formatAttachmentBytes(file.size ?? -1)}</small><span className={styles.attachmentPreviewHint}>{file.previewable ? 'Visualizar prévia' : 'Informações do arquivo'}</span></span></button><a href={href} className={styles.attachmentAction} download={file.filename}>Baixar</a></li>})}</ul></section>}
                     {openingMessage ? <div className={styles.emptyState} role="status"><span className={`${styles.emptyIcon} ${styles.spin}`}><GmailIcon name="refresh" className={styles.icon} /></span><p className={styles.emptyTitle}>Abrindo mensagem…</p></div> : <pre className={styles.messageBody}>{selected.body || '(A mensagem não contém texto simples exibível.)'}</pre>}

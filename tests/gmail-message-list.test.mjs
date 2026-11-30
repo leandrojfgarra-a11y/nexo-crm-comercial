@@ -148,7 +148,7 @@ test('Gmail query builder supports sender, recipient, subject, attachments, date
 })
 
 test('attachment summaries and categories use Gmail metadata without returning message or attachment bodies', async () => {
-  assert.equal(hasAttachmentPart({ parts: [{ parts: [{ filename: 'proposal.pdf' }] }] }), true)
+  assert.equal(hasAttachmentPart({ parts: [{ parts: [{ filename: 'proposal.pdf', body: { size: 20 } }] }] }), true)
   assert.equal(hasAttachmentPart({ parts: [{ mimeType: 'text/plain', body: { data: 'private body' } }] }), false)
   assert.equal(getGmailCategory(['INBOX', 'CATEGORY_SOCIAL']), 'social')
   assert.equal(getGmailCategory(['INBOX']), null)
