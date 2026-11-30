@@ -37,16 +37,19 @@ Publicação seletiva das melhorias de UI da Central de E-mails, correção de r
 
 ## Publicação
 
-- Commit: pendente.
-- SHA publicado: pendente.
-- Deploy Vercel: pendente.
+- Commit funcional: `ad8edf9d42b3b2b07168d2cb75344c572b4121b9` (`feat(gmail): publica central de emails e visualizador de anexos`).
+- O push foi realizado para `origin/master`; o SHA remoto corresponde ao commit funcional.
+- Deploy Vercel: `dpl_BD9xZGHQo978133tnsbELYSUaTjL`, estado **READY**, alvo production. Vercel associou o deploy ao commit `ad8edf9d42b3b2b07168d2cb75344c572b4121b9` e ao branch `master`.
+- URL do deployment: https://nexo-crm-comercial-axvasnbnx-gestao-facil.vercel.app.
 - Domínio: https://nexo-crm-comercial.vercel.app
-- Rotas públicas/protegidas: pendente de verificação.
+- Alias do deployment confirmado no domínio oficial.
+- Verificação anônima: `/login` respondeu HTTP 200; `/email` respondeu HTTP 307 e redirecionou para `/login?reason=session`. Não foram enviados cookies nem consultados dados privados.
 
 ## Limites e homologação
 
 - Mantidos os limites implementados de 3 MiB combinados para envio e 4 MiB para consulta/download.
 - Nenhum e-mail real foi enviado.
+- A verificação manual de visualização com a conta Gmail de produção e de envio com anexos continua pendente de homologação.
 - A pré-visualização real na conta conectada e o envio com anexos dependem da homologação manual do administrador.
 - A auditoria de desempenho da Etapa 10.09Q não foi repetida; foi confirmado que o carregamento da lista continua independente dos contadores.
 - Nenhum e-mail real foi enviado.
