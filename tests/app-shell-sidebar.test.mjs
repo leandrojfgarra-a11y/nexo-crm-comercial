@@ -16,9 +16,7 @@ function routesFrom(source) {
 test('preserves the published route list and has a small SVG for every destination', () => {
   const published = execFileSync('git', ['show', 'HEAD:components/app-shell.tsx'], { encoding: 'utf8' })
   const routes = routesFrom(shell)
-  const expected = routesFrom(published)
-  expected.splice(expected.indexOf('/clientes') + 1, 0, '/contatos')
-  assert.deepEqual(routes, expected)
+  assert.deepEqual(routes, routesFrom(published))
 
   const icons = shell.match(/const navIconPaths: Record<string, string> = \{([\s\S]*?)\n\}/)?.[1]
   assert.ok(icons, 'inline icon paths should be declared')
