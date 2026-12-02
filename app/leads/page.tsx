@@ -6,6 +6,7 @@ import { PageHeader, Panel, table, th, td } from '@/components/ui'
 import { LeadNegotiationButton } from '@/components/lead-negotiation-button'
 import { ConvertLeadSubmitButton } from '@/components/convert-lead-submit-button'
 import { RelationshipActionIcon } from '@/components/relationship-action-icon'
+import { SaveToContactsButton } from '@/components/save-to-contacts-button'
 import actionStyles from '@/components/relationship-actions.module.css'
 import { repairMojibake } from '@/lib/text-encoding'
 import { messageForLeadStatus } from '@/lib/whatsapp-messages'
@@ -210,6 +211,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Search
                         </td>
                         <td className={`${td} ${actionStyles.actionsCell}`}>
                           <div className={actionStyles.actions}>
+                          {actor.isAdministrator && <SaveToContactsButton type="lead" recordId={lead.id} seed={{ name: person.name, organization: person.trade_name ?? '', responsible: person.name, phone: person.phone ?? person.mobile_phone ?? '', whatsapp: person.whatsapp ?? '', email: person.email ?? '' }} />}
                           {(actor.isAdministrator || lead.status !== 'converted') && <Link aria-label={`Editar lead de ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.editAction}`} href={`/leads?edit=${lead.id}#cadastro`}><RelationshipActionIcon name="edit" /><span>Editar</span></Link>}
                           {phoneForWhatsApp(person.whatsapp || person.mobile_phone || person.phone || '') ? (
                             <a href={`https://web.whatsapp.com/send?phone=${phoneForWhatsApp(person.whatsapp || person.mobile_phone || person.phone || '')}&text=${encodeURIComponent(messageForLeadStatus(lead.status, { contactName: person.name, companyName: person.trade_name || person.name, activity: person.business_activity || person.primary_cnae, productName: lead.interest_product_id ? productNames.get(lead.interest_product_id) : null }))}`} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" aria-label={`Abrir WhatsApp para ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.whatsAppAction}`}><RelationshipActionIcon name="message" /><span>WhatsApp</span></a>

@@ -6,7 +6,15 @@ function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!)
 }
 
-const attachmentMime: Record<string, string> = { pdf: 'application/pdf', xml: 'application/xml', zip: 'application/zip', xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', csv: 'text/csv', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
+// MIME recebido do navegador varia entre plataformas; a extensão permitida determina
+// o tipo canônico enviado, incluindo variantes legítimas de ZIP/RAR/7Z.
+const attachmentMime: Record<string, string> = { pdf: 'application/pdf', xml: 'application/xml', zip: 'application/zip', rar: 'application/vnd.rar', '7z': 'application/x-7z-compressed', xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', csv: 'text/csv', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }
+
+function parseRecipients(value: string) {
+  const addresses = value.split(/[;,\s]+/).map(item => item.trim()).filter(Boolean)
+  if (addresses.length > 50 || addresses.some(address => address.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(address))) return null
+  return [...new Map(addresses.map(address => [address.toLocaleLowerCase('en-US'), address])).values()]
+}
 
 function textToHtml(value: string) {
   return escapeHtml(value).replace(/\r?\n/g, '<br>')
@@ -37,7 +45,9 @@ export async function POST(request: Request) {
   try {
     const form = await request.formData()
     const value = (key: string) => String(form.get(key) ?? '')
-    const to = value('to').trim()
+    const to = parseRecipients(value('to'))
+    const cc = parseRecipients(value('cc'))
+    const bcc = parseRecipients(value('bcc'))
     const subject = value('subject').trim()
     const text = value('text').trim()
     const signature = value('signature').trim().slice(0, 2000)
@@ -47,7 +57,9 @@ export async function POST(request: Request) {
     const inReplyTo = value('inReplyTo')
     const references = value('references')
     const signatureLogo = value('signatureLogo')
-    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(to) || to.length > 254) return jsonError('Informe um e-mail destinatário válido.')
+    if (!to?.length || !cc || !bcc) return jsonError('Revise os endereços nos campos Para, Cc e Cco. Use até 50 destinatários.')
+    const allRecipients = [...to, ...cc, ...bcc].map(address => address.toLocaleLowerCase('en-US'))
+    if (new Set(allRecipients).size !== allRecipients.length) return jsonError('O mesmo endereço não pode aparecer mais de uma vez nos campos de destinatários.')
     if (!subject || subject.length > 998) return jsonError('Informe um assunto com até 998 caracteres.')
     if (!text || text.length > 100_000) return jsonError('Escreva a mensagem (máximo de 100.000 caracteres).')
     if (body.threadId && !/^[a-zA-Z0-9_-]{1,200}$/.test(body.threadId)) return jsonError('Conversa Gmail inválida.')
@@ -71,7 +83,7 @@ export async function POST(request: Request) {
       const extension = validation.extension
       if (!safeName || !extension || !attachmentMime[extension]) return jsonError('Formato de anexo não reconhecido.')
       totalBytes += file.size
-      if (totalBytes > MAX_GMAIL_UPLOAD_BYTES) return jsonError('Os anexos juntos devem ter no máximo 3 MiB.')
+      if (totalBytes > MAX_GMAIL_UPLOAD_BYTES) return jsonError(`O conjunto de anexos excede o limite de 3 MiB (selecionado: ${(totalBytes / (1024 * 1024)).toFixed(2)} MiB). Remova arquivos ou escolha versões menores.`)
       const bytes = Buffer.from(await file.arrayBuffer())
       if (bytes.length !== file.size) return jsonError('Não foi possível ler um dos arquivos selecionados.')
       files.push({ name: safeName, bytes, mime: attachmentMime[extension] })
@@ -81,12 +93,14 @@ export async function POST(request: Request) {
     if (!context.connection) return jsonError('Conecte uma conta Gmail antes de enviar mensagens.', 409)
     const plainText = [text, signature ? `--\n${signature}` : '', quotedText ? `\n\n${quotedText}` : ''].filter(Boolean).join('\n\n')
     const htmlBody = `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#26364b">${textToHtml(text)}${signature ? signatureHtml(signature, Boolean(logo)) : ''}${quotedText ? `<div style="margin-top:20px;border-left:3px solid #cbd5e1;padding-left:12px;color:#64748b">${textToHtml(quotedText)}</div>` : ''}</div>`
-    const raw = buildGmailMimeMessage({ from: context.connection.email, to, subject, plainText, htmlBody, logo, files, inReplyTo, references })
+    const raw = buildGmailMimeMessage({ from: context.connection.email, to: to.join(', '), cc: cc.join(', '), bcc: bcc.join(', '), subject, plainText, htmlBody, logo, files, inReplyTo, references })
     await gmailFetch(context, 'messages/send', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw, ...(threadId ? { threadId } : {}) }),
     })
     return Response.json({ ok: true, message: 'E-mail enviado pelo Gmail.' }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
+    const message = error instanceof Error ? error.message : ''
+    if (/HTTP (?:400|413)\b/.test(message)) return jsonError('O Gmail recusou a mensagem por tamanho ou formato. Reduza o tamanho total dos anexos e tente novamente.', 413)
     return jsonError(error instanceof Error ? error.message : 'Não foi possível enviar o e-mail.', 502)
   }
 }

@@ -3,7 +3,7 @@ import { GmailWorkspace } from '@/components/gmail-workspace'
 import { getGmailContext, getGmailOAuthConfig } from '@/lib/gmail/server'
 import { TenantContextError } from '@/lib/tenant/context'
 
-export default async function EmailPage({ searchParams }: { searchParams: Promise<{ gmail?: string }> }) {
+export default async function EmailPage({ searchParams }: { searchParams: Promise<{ gmail?: string; people?: string; to?: string; compose?: string }> }) {
   const query = await searchParams
   const configured = getGmailOAuthConfig().configured
   let email: string | null = null
@@ -32,5 +32,6 @@ export default async function EmailPage({ searchParams }: { searchParams: Promis
       : 'lookup-failed'
   }
 
-  return <GmailWorkspace email={email} cacheIdentity={cacheIdentity} configured={configured} lookupState={lookupState} notice={query.gmail ?? ''} />
+  const initialRecipient = query.compose === '1' && typeof query.to === 'string' && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(query.to) ? query.to.slice(0, 254) : ''
+  return <GmailWorkspace email={email} cacheIdentity={cacheIdentity} configured={configured} lookupState={lookupState} initialRecipient={initialRecipient} notice={query.people ? `people:${query.people}` : query.gmail ?? ''} />
 }

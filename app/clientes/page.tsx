@@ -8,6 +8,7 @@ import { createCustomerPerformanceTrace } from '@/lib/customer-performance.serve
 import { CustomerExportToolbar, CustomerSelectionProvider, SelectAllCustomersOnPage, SelectCustomerRow } from '@/components/customer-selection'
 import { CustomerFilters } from '@/components/customer-filters'
 import { RelationshipActionIcon } from '@/components/relationship-action-icon'
+import { SaveToContactsButton } from '@/components/save-to-contacts-button'
 import actionStyles from '@/components/relationship-actions.module.css'
 import { buildCustomerSearchFilter, normalizeCustomerSearchInput } from '@/lib/customer-search'
 import styles from './customers.module.css'
@@ -254,6 +255,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Se
                         <div className={actionStyles.actions}>
                         <Link href={`/clientes/${customer.id}`} prefetch={false} aria-label={`Visualizar ficha de ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.customerTableViewAction}`}><RelationshipActionIcon name="view" /><span>Visualizar</span></Link>
                         <Link href={`/clientes/${customer.id}/editar`} prefetch={false} aria-label={`Editar ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.editAction}`}><RelationshipActionIcon name="edit" /><span>Editar</span></Link>
+                        {actor.isAdministrator && <SaveToContactsButton type="customer" recordId={customer.id} seed={{ name: person.name, organization: person.trade_name ?? '', responsible: '', phone: person.phone ?? person.mobile_phone ?? '', whatsapp: person.whatsapp ?? '', email: person.email ?? '' }} />}
                         {whatsappHref ? (
                           <a href={whatsappHref} target="_blank" rel="noopener noreferrer" data-nexo-whatsapp-link="true" aria-label={`Abrir WhatsApp para ${person.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.whatsAppAction}`}><RelationshipActionIcon name="message" /><span>WhatsApp</span></a>
                         ) : (

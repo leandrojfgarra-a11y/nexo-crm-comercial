@@ -9,7 +9,7 @@ import shellStyles from './app-shell.module.css'
 
 const nav = [
   { title: 'VISÃO GERAL', links: [['Painel', '/'], ['Funil de vendas', '/funil']] },
-  { title: 'RELACIONAMENTO', links: [['Clientes', '/clientes'], ['Leads', '/leads'], ['Agenda', '/agenda'], ['WhatsApp', '/whatsapp'], ['E-mail', '/email'], ['Contadores', '/contadores'], ['Oportunidades', '/oportunidades']] },
+  { title: 'RELACIONAMENTO', links: [['Clientes', '/clientes'], ['Contatos', '/contatos'], ['Leads', '/leads'], ['Agenda', '/agenda'], ['WhatsApp', '/whatsapp'], ['E-mail', '/email'], ['Contadores', '/contadores'], ['Oportunidades', '/oportunidades']] },
   { title: 'COMERCIAL', links: [['Propostas', '/propostas'], ['Contratos', '/contratos'], ['Produtos e serviços', '/produtos'], ['Vendedores', '/vendedores'], ['Metas comerciais', '/metas'], ['Comissões', '/comissoes']] },
   { title: 'ADMINISTRAÇÃO', links: [['Usuários da equipe', '/usuarios']] },
 ]
@@ -18,6 +18,7 @@ const navIconPaths: Record<string, string> = {
   '/': 'M3 10.5 12 3l9 7.5M5.5 9v11h13V9M9 20v-6h6v6',
   '/funil': 'M3 4h18l-7 8v6l-4 2v-8z',
   '/clientes': 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
+  '/contatos': 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M16 11h6M19 8v6',
   '/leads': 'M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M8.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M19 8v6M22 11h-6',
   '/agenda': 'M8 3v4M16 3v4M4 9h16M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1zM8 13h3M8 17h3',
   '/whatsapp': 'M20.5 11.5a8.5 8.5 0 0 1-12.57 7.45L3 20l1.05-4.93A8.5 8.5 0 1 1 20.5 11.5zM8 8.5c.7 2.2 2.3 3.8 4.5 4.5l1.3-1.2 2 .8-.2 1.8c-4.2.4-8.3-3.7-7.9-7.9l1.8-.2.8 2z',

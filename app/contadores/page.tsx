@@ -9,6 +9,7 @@ import { resolveTenantContext, TenantContextError } from '@/lib/tenant/context'
 import { formatAccountantDocument } from '@/lib/accountant-documents'
 import { getAccountantPagination, parseAccountantPage, summarizeAccountantRelationships } from '@/lib/accountant-pagination.mjs'
 import { RelationshipActionIcon } from '@/components/relationship-action-icon'
+import { SaveToContactsButton } from '@/components/save-to-contacts-button'
 import actionStyles from '@/components/relationship-actions.module.css'
 import styles from './accountants.module.css'
 
@@ -188,6 +189,7 @@ export default async function AccountantsPage({ searchParams }: { searchParams: 
                           </td>
                           <td>
                             <div className={actionStyles.actions}>
+                              <SaveToContactsButton type="accountant" recordId={item.id ?? ''} seed={{ name: item.name ?? '', organization: item.trade_name ?? '', responsible: item.contact_name ?? '', phone: item.phone ?? item.mobile_phone ?? '', whatsapp: item.whatsapp ?? '', email: item.email ?? '' }} />
                               <Link href={`/contadores?edit=${item.id}&relationship=${relationship}#cadastro`} aria-label={`Editar ${item.name}`} className={`${actionStyles.relationshipAction} ${actionStyles.editAction}`}>
                                 <RelationshipActionIcon name="edit" />
                                 <span>Editar</span>

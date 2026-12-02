@@ -78,6 +78,18 @@ test('normaliza nome, tamanho e bloqueia formatos executáveis ou arquivos grand
   assert.match(validateOutgoingAttachment({ name: 'huge.pdf', size: MAX_GMAIL_UPLOAD_BYTES + 1 }).error, /3 MiB/)
 })
 
+test('aceita arquivos fiscais compactados e extensões sem distinção de caixa', async () => {
+  for (const [name, type] of [['XMLsNFCE.rar', 'application/x-rar-compressed'], ['lote.RAR', 'application/vnd.rar'], ['backup.7z', 'application/x-7z-compressed'], ['fiscal.ZIP', 'application/x-zip-compressed'], ['nota.XML', 'text/xml']]) {
+    assert.equal(validateOutgoingAttachment({ name, type, size: 1024 }).error, undefined, name)
+  }
+  for (const name of ['payload.exe', 'script.js', 'arquivo.iso']) {
+    assert.match(validateOutgoingAttachment({ name, size: 1024 }).error, /Formato não permitido/, name)
+  }
+  const route = await readFile(new URL('../app/api/gmail/send/route.ts', import.meta.url), 'utf8')
+  assert.match(route, /rar: 'application\/vnd\.rar'/)
+  assert.match(route, /'7z': 'application\/x-7z-compressed'/)
+})
+
 test('preview permite somente PDF e imagens raster com assinatura válida', () => {
   const pdf = { extension: 'pdf', mimeType: 'application/pdf' }
   assert.equal(isSafeAttachmentPreview(pdf), true)
@@ -90,7 +102,7 @@ test('preview permite somente PDF e imagens raster com assinatura válida', () =
 
 test('monta MIME com múltiplos anexos e preserva a conversa de uma resposta', () => {
   const raw = buildGmailMimeMessage({
-    from: 'crm@example.test', to: 'cliente@example.test', subject: 'Re: Documentos', plainText: 'Segue a resposta', htmlBody: '<p>Segue</p>',
+    from: 'crm@example.test', to: 'cliente@example.test', cc: 'colega@example.test', bcc: 'fiscal@example.test', subject: 'Re: Documentos', plainText: 'Segue a resposta', htmlBody: '<p>Segue</p>',
     inReplyTo: '<mail-1@example.test>', references: '<thread-1@example.test>',
     files: [{ name: 'relatorio.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF-demo') }, { name: 'dados.xml', mime: 'application/xml', bytes: Buffer.from('<x/>') }],
   })
@@ -100,6 +112,8 @@ test('monta MIME com múltiplos anexos e preserva a conversa de uma resposta', (
   assert.match(mime, /filename\*=UTF-8''dados.xml/)
   assert.match(mime, /In-Reply-To: <mail-1@example.test>/)
   assert.match(mime, /References: <thread-1@example.test>/)
+  assert.match(mime, /Cc: colega@example\.test/)
+  assert.match(mime, /Bcc: fiscal@example\.test/)
   assert.match(mime, /multipart\/alternative/)
 })
 
@@ -137,12 +151,20 @@ test('UI oferece anexos múltiplos, remoção e ações de leitura; envio usa mu
   const mime = await readFile(new URL('../lib/gmail/message-mime.mjs', import.meta.url), 'utf8')
   const attachmentRoute = await readFile(new URL('../app/api/gmail/messages/[id]/attachments/[attachmentId]/route.ts', import.meta.url), 'utf8')
   assert.match(component, /type="file" multiple/)
+  assert.match(component, /\.rar,\.7z/)
+  assert.match(component, /attachmentSelectedInfo/)
+  assert.match(component, /attachmentKindClass\[extension\.toLowerCase\(\)\]/)
+  assert.match(component, /total .*\/ 3 MiB/)
   assert.match(component, /Remover/)
   assert.match(component, /Visualizar/)
   assert.match(component, /Baixar/)
   assert.match(component, /payload\.append\('attachments'/)
   assert.match(mime, /multipart\/mixed/)
   assert.match(route, /messages\/send/)
+  assert.match(route, /O Gmail recusou a mensagem por tamanho ou formato/)
+  assert.match(route, /cc: cc\.join\(', '\)/)
+  assert.match(route, /to\?\.length/)
+  assert.match(route, /50 destinatários/)
   assert.match(attachmentRoute, /context\.connection\.company_id !== context\.companyId/)
   assert.match(attachmentRoute, /messages\/\$\{encodeURIComponent\(id\)\}\/attachments/)
 })

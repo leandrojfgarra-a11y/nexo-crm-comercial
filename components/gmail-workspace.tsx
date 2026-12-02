@@ -1,11 +1,12 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { getGmailConnectState } from '@/lib/gmail/connect-state.mjs'
 import { createDebouncedTask, createLatestRequestGate, createPageLedger, getAvatarColor, getAvatarContact, getKnownPage, recordPageResponse, resetPageLedger } from '@/lib/gmail/message-list.mjs'
 import { createGmailSessionCache, gmailMessageCacheKey, gmailPageCacheKey } from '@/lib/gmail/session-cache.mjs'
 import { formatAttachmentBytes, MAX_GMAIL_UPLOAD_BYTES, validateOutgoingAttachment } from '@/lib/gmail/attachments.mjs'
 import { buildForwardedQuote, getForwardSubject } from '@/lib/gmail/forwarding.mjs'
+import { normalizeContactEmail } from '@/lib/contacts/contact-utils.mjs'
 import styles from './gmail-workspace.module.css'
 
 type Folder = 'inbox' | 'sent' | 'starred' | 'important' | 'all' | 'spam'
@@ -24,6 +25,9 @@ type MailDetail = MailSummary & { body: string; rfcMessageId?: string; reference
 type SpreadsheetPreview = { name: string; rows: string[][] }[]
 type AttachmentPreview = { file: MailAttachment; url?: string; text?: string; sheets?: SpreadsheetPreview; truncated?: boolean; error?: string; loading: boolean }
 type ComposeMode = 'new' | 'reply' | 'forward'
+type RecipientField = 'to' | 'cc' | 'bcc'
+type RecipientOption = { email: string; normalizedEmail?: string; name?: string; phone?: string; sources?: string[] }
+type RecipientState = Record<RecipientField, RecipientOption[]>
 const defaultSignature = 'Leandro Silva\nComercial | Analista de Vendas\nGarra Automação Comercial\nWhatsApp: +55 (32) 99847-8061\nE-mail: leandrojf.garra@gmail.com'
 
 const folders: Array<{ id: Folder; label: string; icon: Folder }> = [
@@ -36,7 +40,7 @@ const folders: Array<{ id: Folder; label: string; icon: Folder }> = [
 ]
 const attachmentKindClass: Record<string, string> = {
   pdf: 'attachmentKindPdf', xls: 'attachmentKindSheet', xlsx: 'attachmentKindSheet', csv: 'attachmentKindCsv',
-  txt: 'attachmentKindText', xml: 'attachmentKindXml', zip: 'attachmentKindArchive', doc: 'attachmentKindWord', docx: 'attachmentKindWord',
+  txt: 'attachmentKindText', xml: 'attachmentKindXml', zip: 'attachmentKindArchive', rar: 'attachmentKindArchive', '7z': 'attachmentKindArchive', doc: 'attachmentKindWord', docx: 'attachmentKindWord',
   jpg: 'attachmentKindImage', jpeg: 'attachmentKindImage', png: 'attachmentKindImage', gif: 'attachmentKindImage', webp: 'attachmentKindImage',
 }
 
@@ -80,7 +84,7 @@ function GmailIcon({ name, className }: { name: GmailIconName; className?: strin
 
 function AttachmentTypeIcon({ extension }: { extension: string }) {
   const ext = extension.toLowerCase()
-  const kind = ['xls', 'xlsx'].includes(ext) ? 'sheet' : ext === 'csv' ? 'csv' : ['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'xml' ? 'xml' : ext === 'zip' ? 'archive' : ['doc', 'docx'].includes(ext) ? 'word' : ext === 'txt' ? 'text' : ext === 'pdf' ? 'pdf' : 'file'
+  const kind = ['xls', 'xlsx'].includes(ext) ? 'sheet' : ext === 'csv' ? 'csv' : ['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext) ? 'image' : ext === 'xml' ? 'xml' : ['zip', 'rar', '7z'].includes(ext) ? 'archive' : ['doc', 'docx'].includes(ext) ? 'word' : ext === 'txt' ? 'text' : ext === 'pdf' ? 'pdf' : 'file'
   const drawing: Record<string, ReactNode> = {
     pdf: <><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M8 13h8M8 16h6"/></>,
     sheet: <><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 4v16M15 4v16M4 15h16"/></>,
@@ -185,7 +189,68 @@ function SignaturePreview({ signature, logo }: { signature: string; logo: string
   </div>
 }
 
-export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, notice }: { email: string | null; cacheIdentity: string; configured: boolean; lookupState: 'ready' | 'schema-unavailable' | 'lookup-failed' | 'unauthorized'; notice: string }) {
+function GmailRecipientInput({ field, label, selected, required, disabled, onAdd, onRemove }: {
+  field: RecipientField; label: string; selected: RecipientOption[]; required?: boolean; disabled?: boolean
+  onAdd: (recipient: RecipientOption) => void; onRemove: (email: string) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [options, setOptions] = useState<RecipientOption[]>([])
+  const [active, setActive] = useState(0)
+  const [open, setOpen] = useState(false)
+  const optionPrefix = `gmail-${field}-option`
+  useEffect(() => {
+    const term = query.trim()
+    if (term.length < 2) { setOptions([]); return }
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/gmail/people/recipients?q=${encodeURIComponent(term)}`, { cache: 'no-store', signal: controller.signal })
+        const data = await response.json() as { suggestions?: RecipientOption[] }
+        if (response.ok && !controller.signal.aborted) { setOptions(data.suggestions ?? []); setActive(0); setOpen(true) }
+      } catch { if (!controller.signal.aborted) setOptions([]) }
+    }, 300)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [query])
+  function commitManual(value = query) {
+    const email = value.trim().replace(/[;,]+$/, '')
+    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)) return false
+    onAdd({ email, name: '', sources: ['Digitado'] })
+    setQuery(''); setOptions([]); setOpen(false)
+    return true
+  }
+  function keyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'ArrowDown' && options.length) { event.preventDefault(); setActive(index => (index + 1) % options.length); setOpen(true) }
+    else if (event.key === 'ArrowUp' && options.length) { event.preventDefault(); setActive(index => (index - 1 + options.length) % options.length); setOpen(true) }
+    else if (event.key === 'Enter' || event.key === ',') {
+      if (event.key === 'Enter' && open && options[active]) { event.preventDefault(); onAdd(options[active]); setQuery(''); setOpen(false); setOptions([]) }
+      else if (commitManual()) event.preventDefault()
+    } else if (event.key === 'Escape') setOpen(false)
+    else if (event.key === 'Backspace' && !query && selected.length) onRemove(selected.at(-1)!.email)
+  }
+  return <div className={styles.recipientField}>
+    <span className={styles.recipientLabel}>{label}</span>
+    <div className={styles.recipientInputWrap}>
+      <div className={styles.recipientChips}>{selected.map(item => <span className={styles.recipientChip} key={normalizeContactEmail(item.email)}><span>{item.name ? `${item.name} · ` : ''}{item.email}</span><button type="button" disabled={disabled} aria-label={`Remover ${item.email} de ${label}`} onClick={() => onRemove(item.email)}>×</button></span>)}
+        <input type="hidden" name={field} value={selected.map(item => item.email).join(',')} />
+        <input type="text" value={query} required={Boolean(required && selected.length === 0)} disabled={disabled}
+          aria-label={`${label}, pesquisar ou digitar endereço`} aria-autocomplete="list" aria-expanded={open && options.length > 0}
+          aria-controls={open ? `${optionPrefix}-list` : undefined} aria-activedescendant={open && options[active] ? `${optionPrefix}-${active}` : undefined}
+          placeholder="Nome ou endereço de e-mail" className={styles.recipientTextInput}
+          onChange={event => { setQuery(event.target.value); setOpen(true) }} onKeyDown={keyDown}
+          onBlur={() => { if (query.trim()) commitManual(); window.setTimeout(() => setOpen(false), 120) }} />
+      </div>
+      {open && options.length > 0 && <ul role="listbox" id={`${optionPrefix}-list`} className={styles.recipientSuggestions}>
+        {options.map((option, index) => <li role="option" aria-selected={active === index} id={`${optionPrefix}-${index}`} key={`${option.normalizedEmail ?? option.email}-${index}`}
+          onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => { onAdd(option); setQuery(''); setOpen(false); setOptions([]) }}>
+          <span className={styles.suggestionIdentity}><strong>{option.name || option.email}</strong>{option.name && <small>{option.email}</small>}</span>
+          <span className={styles.suggestionSources}>{(option.sources ?? []).join(' · ')}</span>
+        </li>)}
+      </ul>}
+    </div>
+  </div>
+}
+
+export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, initialRecipient, notice }: { email: string | null; cacheIdentity: string; configured: boolean; lookupState: 'ready' | 'schema-unavailable' | 'lookup-failed' | 'unauthorized'; initialRecipient?: string; notice: string }) {
   const [messages, setMessages] = useState<MailSummary[]>([])
   const [selected, setSelected] = useState<MailDetail | null>(null)
   const [openingMessage, setOpeningMessage] = useState(false)
@@ -207,6 +272,7 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [compose, setCompose] = useState(false)
+  const [recipients, setRecipients] = useState<RecipientState>({ to: [], cc: [], bcc: [] })
   const [composeMode, setComposeMode] = useState<ComposeMode>('new')
   const [composeRevision, setComposeRevision] = useState(0)
   const [forwardSubject, setForwardSubject] = useState('')
@@ -247,6 +313,7 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
   const detailsCache = useRef(createGmailSessionCache())
   const countsCache = useRef(createGmailSessionCache())
   const cacheScopeRef = useRef(cacheIdentity || email || '')
+  const recipientHandoffConsumed = useRef(false)
   const queryRef = useRef<MailQuery>({ query: '', folder: 'inbox', field: 'all', period: 'any', after: '', before: '', category: 'primary', pageSize: 10 })
   queryRef.current = { query: search, folder, field: searchField, period: searchPeriod, after: customAfter, before: customBefore, category, pageSize: pageLedger.pageSize }
   const visiblePageKey = gmailPageCacheKey(cacheIdentity || email || '', {
@@ -341,6 +408,21 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
       .finally(() => { if (active) { setSettledListScope(scope); setInitialListSettled(true) } })
     return () => { active = false }
   }, [email, cacheIdentity, loadMessages])
+
+  useEffect(() => {
+    if (!email || !initialRecipient || recipientHandoffConsumed.current) return
+    const normalizedEmail = normalizeContactEmail(initialRecipient)
+    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(normalizedEmail)) return
+    recipientHandoffConsumed.current = true
+    setComposeMode('new')
+    setRecipients({ to: [{ email: initialRecipient, normalizedEmail, sources: ['Contatos'] }], cc: [], bcc: [] })
+    setReplyDraft(null)
+    setReplyQuote('')
+    setBody('')
+    setAttachments([])
+    setEditorDirty(false)
+    setCompose(true)
+  }, [email, initialRecipient])
 
   useEffect(() => {
     if (!email || !search) return
@@ -482,12 +564,12 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
     const form = new FormData(formElement)
     try {
       const payload = new FormData()
-      for (const [key, value] of Object.entries({ to: String(form.get('to') ?? ''), subject: String(form.get('subject') ?? ''), text: body, signature, signatureLogo, quotedText: replyQuote, ...(replyDraft ? { threadId: replyDraft.threadId, inReplyTo: replyDraft.inReplyTo, references: replyDraft.references } : {}) })) payload.set(key, value)
+      for (const [key, value] of Object.entries({ to: recipients.to.map(item => item.email).join(','), cc: recipients.cc.map(item => item.email).join(','), bcc: recipients.bcc.map(item => item.email).join(','), subject: String(form.get('subject') ?? ''), text: body, signature, signatureLogo, quotedText: replyQuote, ...(replyDraft ? { threadId: replyDraft.threadId, inReplyTo: replyDraft.inReplyTo, references: replyDraft.references } : {}) })) payload.set(key, value)
       attachments.forEach(file => payload.append('attachments', file, file.name))
       const response = await fetch('/api/gmail/send', { method: 'POST', body: payload })
       const data = await response.json() as { ok?: boolean; error?: string; message?: string }
       if (!response.ok || !data.ok) throw new Error(data.error || 'Não foi possível enviar o e-mail.')
-      setSuccess(data.message || 'E-mail enviado.'); setCompose(false); setComposeMode('new'); setReplyDraft(null); setReplyQuote(''); setForwardSubject(''); setBody(''); setAttachments([]); setEditorDirty(false); setForwardAttachmentError(''); formElement.reset()
+      setSuccess(data.message || 'E-mail enviado.'); setCompose(false); setComposeMode('new'); setReplyDraft(null); setRecipients({ to: [], cc: [], bcc: [] }); setReplyQuote(''); setForwardSubject(''); setBody(''); setAttachments([]); setEditorDirty(false); setForwardAttachmentError(''); formElement.reset()
       invalidateGmailSessionCaches()
       void loadCounts(true)
       if (folder === 'sent') firstPage({ folder: 'sent' }, true)
@@ -513,6 +595,7 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
     forwardAttachmentAbortRef.current?.abort()
     setComposeRevision(value => value + 1)
     setComposeMode('new')
+    setRecipients({ to: [], cc: [], bcc: [] })
     setReplyDraft(null)
     setReplyQuote('')
     setForwardSubject('')
@@ -530,6 +613,7 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
     setForwardLoadingAttachments(false)
     setCompose(false)
     setComposeMode('new')
+    setRecipients({ to: [], cc: [], bcc: [] })
     setReplyDraft(null)
     setReplyQuote('')
     setForwardSubject('')
@@ -548,6 +632,23 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
     setConnectPending(true)
   }
 
+  function addRecipient(field: RecipientField, recipient: RecipientOption) {
+    const normalizedEmail = normalizeContactEmail(recipient.email)
+    if (!normalizedEmail) return
+    setRecipients(current => {
+      const exists = Object.values(current).some(entries => entries.some(item => normalizeContactEmail(item.email) === normalizedEmail))
+      if (exists) return current
+      return { ...current, [field]: [...current[field], { ...recipient, normalizedEmail }] }
+    })
+    setEditorDirty(true)
+  }
+
+  function removeRecipient(field: RecipientField, emailAddress: string) {
+    const normalizedEmail = normalizeContactEmail(emailAddress)
+    setRecipients(current => ({ ...current, [field]: current[field].filter(item => normalizeContactEmail(item.email) !== normalizedEmail) }))
+    setEditorDirty(true)
+  }
+
   function startReply() {
     if (!selected) return
     const recipient = selected.from.match(/<([^>]+)>/)?.[1] ?? selected.from.trim()
@@ -559,6 +660,7 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
     forwardAttachmentAbortRef.current?.abort()
     setComposeRevision(value => value + 1)
     setComposeMode('reply')
+    setRecipients({ to: [{ email: recipient, normalizedEmail: normalizeContactEmail(recipient), name: senderName(selected.from), sources: ['Resposta'] }], cc: [], bcc: [] })
     setReplyDraft({ to: recipient, subject, threadId: selected.threadId, inReplyTo: selected.rfcMessageId ?? '', references: [selected.references, selected.rfcMessageId].filter(Boolean).join(' ') })
     setForwardSubject('')
     const quote = selected.body.split('\n').map(line => `> ${line}`).join('\n')
@@ -577,6 +679,7 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
     forwardAttachmentAbortRef.current = controller
     setComposeRevision(value => value + 1)
     setComposeMode('forward')
+    setRecipients({ to: [], cc: [], bcc: [] })
     setReplyDraft(null)
     setForwardSubject(getForwardSubject(selected.subject))
     setReplyQuote(buildForwardedQuote({ from: selected.from, to: selected.to, date: dateLabel(selected.date), subject: selected.subject, body: selected.body }))
@@ -630,7 +733,7 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
       const validation = validateOutgoingAttachment(file)
       if (validation.error) { setError(validation.error); continue }
       if (next.some(item => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified)) continue
-      if (total + file.size > MAX_GMAIL_UPLOAD_BYTES) { setError('Os anexos juntos devem ter no máximo 3 MiB.'); continue }
+      if (total + file.size > MAX_GMAIL_UPLOAD_BYTES) { setError(`O conjunto de anexos excederia 3 MiB (${formatAttachmentBytes(total + file.size)}). Remova um arquivo ou escolha versões menores.`); continue }
       total += file.size
       next.push(file)
     }
@@ -865,22 +968,22 @@ export function GmailWorkspace({ email, cacheIdentity, configured, lookupState, 
               {forwardLoadingAttachments && <p role="status" className={styles.forwardAttachmentStatus}>Carregando os anexos originais para o encaminhamento…</p>}
               {forwardAttachmentError && <div role="alert" className={styles.forwardAttachmentError}><p>{forwardAttachmentError}</p><button type="button" onClick={() => { setForwardAttachmentError(''); setAttachments([]) }}>Continuar sem os anexos originais</button></div>}
               <div className={styles.fieldGrid}>
-                <label className={styles.fieldLabel}>Para
-                  <input name="to" type="email" required maxLength={254} defaultValue={replyDraft?.to ?? ''} placeholder="nome@empresa.com.br" className={styles.field} disabled={forwardLoadingAttachments} onChange={() => setEditorDirty(true)} />
-                </label>
+                <GmailRecipientInput field="to" label="Para" selected={recipients.to} required disabled={forwardLoadingAttachments || sending} onAdd={recipient => addRecipient('to', recipient)} onRemove={address => removeRecipient('to', address)} />
+                <GmailRecipientInput field="cc" label="Cc" selected={recipients.cc} disabled={forwardLoadingAttachments || sending} onAdd={recipient => addRecipient('cc', recipient)} onRemove={address => removeRecipient('cc', address)} />
+                <GmailRecipientInput field="bcc" label="Cco" selected={recipients.bcc} disabled={forwardLoadingAttachments || sending} onAdd={recipient => addRecipient('bcc', recipient)} onRemove={address => removeRecipient('bcc', address)} />
                 <label className={styles.fieldLabel}>Assunto
                   <input name="subject" required maxLength={998} defaultValue={replyDraft?.subject ?? (composeMode === 'forward' ? forwardSubject : '')} placeholder="Assunto da mensagem" className={styles.field} disabled={forwardLoadingAttachments} onChange={() => setEditorDirty(true)} />
                 </label>
               </div>
               <div className={styles.editor}>
                 <div className={styles.attachmentPicker}>
-                  <input ref={attachmentInputRef} type="file" multiple accept=".pdf,.xml,.zip,.xls,.xlsx,.csv,.doc,.docx,.png,.jpg,.jpeg,.gif,.webp" onChange={event => addAttachments(event.currentTarget.files)} className={styles.srOnly} aria-label="Selecionar anexos" />
+                  <input ref={attachmentInputRef} type="file" multiple accept=".pdf,.xml,.zip,.rar,.7z,.xls,.xlsx,.csv,.doc,.docx,.png,.jpg,.jpeg,.gif,.webp,application/pdf,application/xml,text/xml,application/zip,application/x-zip-compressed,application/vnd.rar,application/x-rar-compressed,application/x-7z-compressed" onChange={event => addAttachments(event.currentTarget.files)} className={styles.srOnly} aria-label="Selecionar anexos" />
                   <button type="button" onClick={() => attachmentInputRef.current?.click()} disabled={sending || forwardLoadingAttachments} className={styles.attachmentTrigger}><GmailIcon name="attachment" className={styles.icon} /> Anexar arquivos</button>
-                  {attachments.length > 0 && <span className={styles.attachmentSelectionSummary}>{attachments.length} arquivo(s) · {formatAttachmentBytes(attachments.reduce((sum, file) => sum + file.size, 0))}</span>}
+                  {attachments.length > 0 && <span className={styles.attachmentSelectionSummary}>{attachments.length} arquivo(s) · total {formatAttachmentBytes(attachments.reduce((sum, file) => sum + file.size, 0))} / 3 MiB</span>}
                   {attachments.length > 0 && <ul className={styles.attachmentList} aria-label={`${attachments.length} anexos selecionados`}>
-                    {attachments.map((file, index) => <li className={styles.attachmentItem} key={`${file.name}-${file.lastModified}-${index}`}><span><strong>{file.name}</strong><small>{formatAttachmentBytes(file.size)}</small></span><button type="button" disabled={sending} aria-label={`Remover ${file.name}`} onClick={() => setAttachments(current => current.filter((_, itemIndex) => itemIndex !== index))}>Remover</button></li>)}
+                    {attachments.map((file, index) => { const extension = file.name.includes('.') ? file.name.split('.').pop() || '' : ''; const kind = styles[attachmentKindClass[extension.toLowerCase()] || 'attachmentKindOther']; return <li className={styles.attachmentItem} key={`${file.name}-${file.lastModified}-${index}`}><span className={`${styles.attachmentFileIcon} ${kind}`} aria-hidden="true"><AttachmentTypeIcon extension={extension} /></span><span className={styles.attachmentSelectedInfo}><strong>{file.name}</strong><small>{extension ? extension.toUpperCase() : 'ARQUIVO'} · {formatAttachmentBytes(file.size)}</small></span><button type="button" disabled={sending} aria-label={`Remover ${file.name}`} onClick={() => setAttachments(current => current.filter((_, itemIndex) => itemIndex !== index))}>Remover</button></li>})}
                   </ul>}
-                  <span className={styles.helperText}>{attachments.length} arquivo(s) · limite combinado de 3 MiB</span>
+                  <span className={styles.helperText}>Até 3 MiB no total, considerando todos os anexos.</span>
                 </div>
                 <div className={styles.editorTools} aria-label="Ferramentas de formatação">
                   <span className={styles.eyebrow}>Inserir</span>
