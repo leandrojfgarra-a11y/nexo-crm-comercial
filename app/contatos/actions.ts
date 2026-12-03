@@ -4,6 +4,8 @@ import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
 import { requireTenantContext } from '@/lib/tenant/context'
 import { validateContactMethods } from '@/lib/contacts/contact-utils.mjs'
+import { classifyContactsQueryError, contactsErrorMessage, getContactsErrorCode } from '@/lib/contacts/diagnostics.mjs'
+import { createContactsServiceClient } from '@/lib/contacts/google-integration.server'
 
 export type ContactInput = {
   id?: string
@@ -32,6 +34,33 @@ export async function saveContact(input: ContactInput): Promise<{ ok: true; id: 
   const validation = validateContactMethods(input.methods)
   if (!validation.ok) return { ok: false, message: validation.message }
   try {
+    const googleSyncEnabled = process.env.CONTACTS_GOOGLE_SYNC_ENABLED === 'true'
+    if (!googleSyncEnabled && input.syncPreference === 'bidirectional') {
+      return { ok: false, message: 'A integração Google está desabilitada; nenhum dado foi alterado.' }
+    }
+    if (!googleSyncEnabled && input.id) {
+      const historyService = createContactsServiceClient()
+      const [mappings, operations] = await Promise.all([
+        historyService.from('google_contact_mappings').select('id').eq('company_id', tenant.companyId).eq('contact_id', input.id).eq('source', 'contacts').limit(1),
+        historyService.from('google_contact_sync_queue').select('id,status').eq('company_id', tenant.companyId).eq('contact_id', input.id).in('status', ['pending', 'processing', 'reconcile', 'failed']).limit(1),
+      ])
+      const lookupError = mappings.error ?? operations.error
+      if (lookupError) {
+        const code = classifyContactsQueryError(lookupError)
+        console.error('contacts.save.google-history-check.failed', { error: code, diagnosticCode: getContactsErrorCode(lookupError) })
+        return { ok: false, message: contactsErrorMessage(code) }
+      }
+      const currentContact = await historyService.from('crm_contacts').select('sync_preference').eq('company_id', tenant.companyId).eq('id', input.id).maybeSingle()
+      if (currentContact.error) {
+        const code = classifyContactsQueryError(currentContact.error)
+        console.error('contacts.save.google-preference-check.failed', { error: code, diagnosticCode: getContactsErrorCode(currentContact.error) })
+        return { ok: false, message: contactsErrorMessage(code) }
+      }
+      if (currentContact.data?.sync_preference === 'bidirectional' || mappings.data?.length || operations.data?.length) {
+        return { ok: false, message: 'Este contato tem vínculo ou operações Google anteriores. A integração está desabilitada; nenhum dado foi alterado.' }
+      }
+    }
+    const syncPreference = googleSyncEnabled && input.syncPreference === 'bidirectional' ? 'bidirectional' : 'local_only'
     const methods = input.methods.filter(method => method.value.trim()).map((method, index) => {
       const value = method.value.trim()
       return { kind: method.kind, value, label: (method.label ?? '').slice(0, 40), is_primary: Boolean(method.primary), is_whatsapp: Boolean(method.whatsapp), position: index }
@@ -47,28 +76,31 @@ export async function saveContact(input: ContactInput): Promise<{ ok: true; id: 
       p_category_id: input.categoryId,
       p_is_favorite: input.favorite,
       p_visibility: input.visibility,
-      p_sync_preference: input.syncPreference,
+      p_sync_preference: syncPreference,
       p_methods: methods,
       p_tags: input.tags.map(tag => tag.trim()).filter(Boolean),
       p_link_type: input.linkType || null,
       p_link_id: input.linkId || null,
     })
     if (error) {
-      // Avoid surfacing SQL, schema names, or internal database details to the user.
-      console.error('contacts.save failed', { code: error.code })
-      return { ok: false, message: 'Não foi possível salvar. Verifique os dados e se a estrutura local foi preparada.' }
+      const code = classifyContactsQueryError(error)
+      console.error('contacts.save.failed', { error: code, diagnosticCode: getContactsErrorCode(error) })
+      return { ok: false, message: contactsErrorMessage(code) }
     }
     revalidatePath('/contatos')
     return { ok: true, id: data as string }
   } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : 'Confira os dados do contato.' }
+    const code = classifyContactsQueryError(error)
+    console.error('contacts.save.unexpected', { error: code, diagnosticCode: getContactsErrorCode(error) })
+    return { ok: false, message: contactsErrorMessage(code) }
   }
 }
 
 export async function deleteContact(id: string, mode: 'crm_only' | 'crm_and_google' | 'unlink_google' = 'crm_only'): Promise<{ ok: true } | { ok: false; message: string }> {
   await requireTenantContext()
   const supabase = await createClient()
-  const { data, error } = await supabase.rpc('delete_crm_contact', { p_contact_id: id, p_mode: mode })
+  const safeMode = process.env.CONTACTS_GOOGLE_SYNC_ENABLED === 'true' ? mode : 'crm_only'
+  const { data, error } = await supabase.rpc('delete_crm_contact', { p_contact_id: id, p_mode: safeMode })
   if (error) {
     console.error('contacts.delete failed', { code: error.code })
     return { ok: false, message: 'Não foi possível excluir este contato.' }

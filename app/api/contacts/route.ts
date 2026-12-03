@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { requireTenantContext, TenantContextError } from '@/lib/tenant/context'
+import { classifyContactsQueryError, contactsTenantErrorCode, getContactsErrorCode } from '@/lib/contacts/diagnostics.mjs'
 
 const PAGE_SIZES = [10, 25, 50, 100]
 const safeLike = (value: string) => value.replace(/[,%()]/g, ' ').trim().slice(0, 100)
@@ -22,13 +23,14 @@ export async function GET(request: Request) {
     if (term) {
       const methodResult = await supabase.from('crm_contact_methods').select('contact_id').eq('company_id', tenant.companyId).ilike('value', `%${term}%`).limit(500)
       if (methodResult.error) {
-        console.error('contacts.method-search failed', { code: methodResult.error.code })
-        return NextResponse.json({ error: 'contacts_search_unavailable' }, { status: 503, headers: { 'Cache-Control': 'private, no-store' } })
+        const error = classifyContactsQueryError(methodResult.error)
+        console.error('contacts.method-search.failed', { error, diagnosticCode: getContactsErrorCode(methodResult.error) })
+        return NextResponse.json({ error, diagnosticCode: getContactsErrorCode(methodResult.error) }, { status: error === 'contacts_permission_denied' ? 403 : 503, headers: { 'Cache-Control': 'private, no-store' } })
       }
       matchingMethodIds = [...new Set((methodResult.data ?? []).map(row => row.contact_id))]
     }
     let query = supabase.from('crm_contacts')
-      .select('id,display_name,organization_name,responsible_name,job_title,department,notes,is_favorite,visibility,source,sync_preference,sync_status,category_id,created_by,updated_at,crm_contact_categories(name),crm_contact_methods(id,kind,value,label,is_primary,is_whatsapp,position),crm_contact_tag_links(crm_contact_tags(name)),crm_contact_links(customer_id,lead_id,accountant_id,customers(id,people(name,trade_name)),leads(id,company_name,contact_name),accountants(id,name)),google_contact_mappings(id,source,sync_enabled,suppressed,google_account_id)', { count: 'exact' })
+      .select('id,display_name,organization_name,responsible_name,job_title,department,notes,is_favorite,visibility,source,sync_preference,sync_status,category_id,created_by,updated_at,crm_contact_categories(name),crm_contact_methods(id,kind,value,label,is_primary,is_whatsapp,position),crm_contact_tag_links(crm_contact_tags(name)),crm_contact_links(customer_id,lead_id,accountant_id,customers(id,people(name,trade_name)),leads(id,person_id,people(name,trade_name)),accountants(id,name)),google_contact_mappings(id,source,sync_enabled,suppressed,google_account_id)', { count: 'exact' })
       .eq('company_id', tenant.companyId).is('deleted_at', null)
     if (term) {
       const escaped = term.replace(/[%_(),]/g, ' ')
@@ -42,8 +44,9 @@ export async function GET(request: Request) {
     const from = (page - 1) * size
     const result = await query.order('display_name', { ascending: true }).order('id', { ascending: true }).range(from, from + size - 1)
     if (result.error) {
-      console.error('contacts.list failed', { code: result.error.code })
-      return NextResponse.json({ error: 'contacts_schema_unavailable' }, { status: 503, headers: { 'Cache-Control': 'private, no-store' } })
+      const error = classifyContactsQueryError(result.error)
+      console.error('contacts.list.failed', { error, diagnosticCode: getContactsErrorCode(result.error) })
+      return NextResponse.json({ error, diagnosticCode: getContactsErrorCode(result.error) }, { status: error === 'contacts_permission_denied' ? 403 : 503, headers: { 'Cache-Control': 'private, no-store' } })
     }
     const rows = result.data ?? []
     const [allCount, syncedCount, localCount, pendingCount, favoriteCount] = await Promise.all([
@@ -54,13 +57,24 @@ export async function GET(request: Request) {
       supabase.from('crm_contacts').select('id', { count: 'exact', head: true }).eq('company_id', tenant.companyId).is('deleted_at', null).eq('is_favorite', true),
     ])
     const countsUnavailable = [allCount, syncedCount, localCount, pendingCount, favoriteCount].some(item => item.error)
+    if (countsUnavailable) {
+      for (const [metric, result] of [['total', allCount], ['synced', syncedCount], ['local', localCount], ['pending', pendingCount], ['favorites', favoriteCount]] as const) {
+        if (result.error) console.error('contacts.metric.failed', { metric, error: classifyContactsQueryError(result.error), diagnosticCode: getContactsErrorCode(result.error) })
+      }
+    }
     return NextResponse.json({
       rows, total: result.count ?? null, page, size,
       pages: result.count === null ? null : Math.max(1, Math.ceil(result.count / size)),
       metrics: countsUnavailable ? null : { total: allCount.count ?? 0, synced: syncedCount.count ?? 0, local: localCount.count ?? 0, pending: pendingCount.count ?? 0, favorites: favoriteCount.count ?? 0 },
     }, { headers: { 'Cache-Control': 'private, no-store, max-age=0' } })
   } catch (error) {
-    const status = error instanceof TenantContextError ? (error.code === 'unauthenticated' ? 401 : 403) : 500
-    return NextResponse.json({ error: 'unauthorized' }, { status, headers: { 'Cache-Control': 'private, no-store' } })
+    if (error instanceof TenantContextError) {
+      const code = contactsTenantErrorCode(error.code)
+      if (code === 'contacts_communication_failed') console.error('contacts.tenant-context.failed', { error: code, contextCode: error.code })
+      return NextResponse.json({ error: code }, { status: code === 'contacts_authentication_required' ? 401 : code === 'contacts_access_denied' ? 403 : 503, headers: { 'Cache-Control': 'private, no-store' } })
+    }
+    const diagnosticCode = getContactsErrorCode(error)
+    console.error('contacts.list.unexpected', { error: 'contacts_communication_failed', diagnosticCode })
+    return NextResponse.json({ error: 'contacts_communication_failed', diagnosticCode }, { status: 503, headers: { 'Cache-Control': 'private, no-store' } })
   }
 }

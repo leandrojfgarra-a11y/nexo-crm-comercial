@@ -120,3 +120,12 @@ As etapas abaixo estão registradas como pendências futuras. Nenhuma delas foi 
 - `GOOGLE_CONTACTS_REDIRECT_URI` foi adicionada em Production com a URI aprovada. A feature flag continua ausente/desligada. Nenhum secret foi exibido.
 - O aviso de sucesso da Vercel foi dispensado sem redeploy. Não houve consentimento real, chamada People API, SQL, alteração Supabase ou migration. A configuração depende de uma futura publicação para alcançar o runtime.
 - Atualizar parecer da etapa: GO para a configuração manual concluída; NO-GO para consentimento real, ativação e publicação até autorização específica. Ver registro detalhado em `ETAPA_10_09S_5A_1_CORRECAO_OAUTH_GOOGLE_CONTATOS.md`.
+
+### Etapa 10.09S.5C.2 — correção funcional Contatos (02/12/2026)
+
+- Causa confirmada nas consultas da agenda e das opções comerciais: projeção de `leads.company_name`/`leads.contact_name`, colunas inexistentes. Consultas alinhadas ao relacionamento existente `leads.person_id -> people`, com nomes de `people.trade_name`/`people.name`, tratamento da relação opcional e escopo por empresa.
+- Erros de consulta e inicialização de categorias são classificados por códigos técnicos seguros; a interface não equipara falha genérica à ausência de migration. Indicadores booleanos OAuth permanecem apenas no endpoint de status autenticado e sob o gate administrativo do tenant.
+- Agenda local segue disponível com `CONTACTS_GOOGLE_SYNC_ENABLED` desligada; novas gravações ficam `local_only`, mutações locais de registros com vínculo/operação Google são bloqueadas quando necessário para preservar estado, e não se iniciam OAuth ou chamadas People API.
+- Validações locais finais: suíte completa 386/386; TypeScript aprovado; build de produção aprovado (60 páginas estáticas); `git diff --check` sem erros. ESLint: aviso preexistente de navegação interna em `components/contacts-workspace.tsx`; helper Google legado contém 37 erros `no-explicit-any`, confirmados também em `HEAD`, sem regressão nesta etapa.
+- Relatório: `ETAPA_10_09S_5C_2_CORRECAO_FUNCIONAL_CONTATOS.md`. Migration aplicada permaneceu inalterada; nenhuma migration nova ou alteração externa. Nenhum commit, push ou deploy.
+- Parecer **GO para publicação corretiva**, sem execução nesta etapa. S.5C.2 encerrada; S.5C.3 aguarda autorização explícita. OAuth real, ativação da sincronização e verificação em runtime publicado permanecem pendentes de autorização própria.

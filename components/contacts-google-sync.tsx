@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import styles from './contacts-workspace.module.css'
+import { canConnectGoogle, contactsErrorMessage, googleIntegrationState } from '@/lib/contacts/diagnostics.mjs'
 
 type Status = {
   connected: boolean; configurationReady: boolean; migrationReady: boolean; activationReady: boolean
+  configurationRequirements?: { clientIdPresent: boolean; clientSecretPresent: boolean; encryptionKeyPresent: boolean; redirectUriValid: boolean }
   account?: { id: string; email: string; status: string; scopes?: string[] } | null
   counts?: { imported: number; synced: number; pending: number; errors: number; conflicts: number } | null
   states?: Array<{ source: string; status: string; last_full_sync_at?: string | null; last_incremental_sync_at?: string | null }>
@@ -15,23 +17,27 @@ type Preview = { source: 'contacts' | 'other_contacts'; total: number; alreadyLi
 type Review = { conflict: { id: string; changedFields: string[] }; local: Record<string, string | string[]>; remote: Record<string, string | string[]> | null }
 
 async function jsonRequest(url: string, init?: RequestInit) {
-  const response = await fetch(url, { ...init, cache: 'no-store', headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } })
+  let response: Response
+  try { response = await fetch(url, { ...init, cache: 'no-store', headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } }) }
+  catch { throw new Error('contacts_communication_failed') }
   const body = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(body.error ?? 'contacts_google_unavailable')
   return body
 }
 
 const messageFor = (code: string) => ({
-  migration_required: 'A migração local ainda não foi aplicada. A sincronização permanece bloqueada.',
+  migration_required: 'A estrutura da integração Google está indisponível. A agenda local continua disponível.',
   google_oauth_configuration_required: 'A autorização ainda depende de configuração própria no Google Cloud.',
   contacts_permission_missing: 'A conta não concedeu a permissão necessária para esta origem.',
   reauthorization_required: 'A autorização Google expirou. Conecte novamente para continuar.',
   sync_already_running: 'Já existe uma sincronização em andamento.',
   quota_limited: 'A cota Google foi atingida. Aguarde e tente novamente.',
-}[code] ?? 'Não foi possível concluir a operação Google. Os dados locais foram preservados.')
+}[code] ?? contactsErrorMessage(code))
 
 export function ContactsGoogleSync({ enabled }: { enabled: boolean }) {
   const [status, setStatus] = useState<Status | null>(null)
+  const [statusFailed, setStatusFailed] = useState(false)
+  const [statusLoading, setStatusLoading] = useState(enabled)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [preview, setPreview] = useState<Preview | null>(null)
@@ -40,11 +46,16 @@ export function ContactsGoogleSync({ enabled }: { enabled: boolean }) {
   const [includeOther, setIncludeOther] = useState(false)
 
   const refresh = useCallback(async () => {
-    if (!enabled) return
-    try { setStatus(await jsonRequest('/api/contatos/google/status')) }
-    catch (error) { setNotice(messageFor(error instanceof Error ? error.message : '')) }
+    if (!enabled) { setStatus(null); setStatusFailed(false); setStatusLoading(false); return }
+    setStatusLoading(true)
+    try { setStatus(await jsonRequest('/api/contatos/google/status')); setStatusFailed(false) }
+    catch (error) { setStatus(null); setStatusFailed(true); setNotice(messageFor(error instanceof Error ? error.message : '')) }
+    finally { setStatusLoading(false) }
   }, [enabled])
-  useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void refresh() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [refresh])
 
   async function run(action: () => Promise<unknown>, success: string) {
     setBusy(true); setNotice('')
@@ -88,21 +99,47 @@ export function ContactsGoogleSync({ enabled }: { enabled: boolean }) {
     await run(() => jsonRequest(`/api/contatos/google/conflicts/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ resolution: 'merge', mergeValues }) }), 'Conflito mesclado; sincronização enfileirada.')
   }
   const latest = status?.states?.map(item => item.last_incremental_sync_at ?? item.last_full_sync_at).filter(Boolean).sort().at(-1)
+  const integrationState = googleIntegrationState({ moduleReady: enabled, status, failed: statusFailed, loading: statusLoading })
+  const missingRequirements = [
+    ['clientIdPresent', 'ID OAuth'], ['clientSecretPresent', 'segredo OAuth'],
+    ['encryptionKeyPresent', 'chave de criptografia'], ['redirectUriValid', 'callback'],
+  ] as const
+  const oauthMissing = status?.configurationRequirements ? missingRequirements.filter(([key]) => !status.configurationRequirements?.[key]).map(([, label]) => label) : []
+  const integrationMessage = ({
+    module_unavailable: 'A integração Google aguarda a inicialização das categorias. A agenda local permanece independente.',
+    loading: 'Consultando a configuração da integração Google…',
+    communication_failed: 'Não foi possível consultar o status Google. A agenda local continua disponível.',
+    disabled: 'Integração Google desabilitada pela feature flag. A agenda local continua disponível.',
+    connected_disabled: `Conta Google conectada (${status?.account?.email ?? 'conta Google'}); integração desabilitada pela feature flag.`,
+    oauth_incomplete: `Configuração OAuth incompleta${oauthMissing.length ? `: faltam ${oauthMissing.join(', ')}.` : '.'}`,
+    awaiting_authorization: 'Integração configurada e aguardando autorização da conta Google.',
+    reauthorization_required: 'A conta Google precisa ser autorizada novamente.',
+    connected: `Conta Google conectada: ${status?.account?.email ?? 'conta Google'}.`,
+  } as Record<string, string>)[integrationState]
+  const connectTitle = ({
+    module_unavailable: 'Inicialize as categorias antes de conectar Google.',
+    loading: 'Consultando o status da integração.',
+    communication_failed: 'Status Google indisponível.',
+    disabled: 'Integração Google desabilitada pela feature flag.',
+    oauth_incomplete: 'Configuração OAuth incompleta.',
+    reauthorization_required: 'Autorize novamente a conta Google.',
+    awaiting_authorization: 'Conectar contatos Google.',
+  } as Record<string, string>)[integrationState] ?? 'Conta Google conectada.'
 
   return <section className={styles.googlePanel} aria-label="Sincronização Google Contatos">
     <div className={styles.googleHeader}><div><strong>Google Contatos</strong><span>{status?.connected ? `Conectado: ${status.account?.email ?? 'conta Google'}` : 'Integração independente da conexão Gmail'}</span></div>
       <div className={styles.googleActions}>
-        {!status?.connected ? <a className={styles.googleConnect} href={enabled && status?.configurationReady && status.migrationReady ? '/api/contatos/google/connect' : undefined} aria-disabled={!enabled || !status?.configurationReady || !status?.migrationReady} title={!enabled || !status?.migrationReady ? 'Aguardar aplicação e homologação da migration' : !status?.configurationReady ? 'Configuração OAuth pendente' : 'Conectar contatos Google'}>Conectar Google</a> : <>
-          <button type="button" disabled={busy || !enabled || !status.activationReady} title={!status.activationReady ? 'A sincronização aguarda aplicação e homologação da migration' : undefined} onClick={() => void run(() => jsonRequest('/api/contatos/google/sync', { method: 'POST', body: JSON.stringify({ sources: includeOther ? ['contacts', 'other_contacts'] : ['contacts'] }) }), 'Sincronização finalizada.')}>Sincronizar agora</button>
+        {!status?.connected ? <a className={styles.googleConnect} href={canConnectGoogle(integrationState) && status?.migrationReady ? '/api/contatos/google/connect' : undefined} aria-disabled={!canConnectGoogle(integrationState) || !status?.migrationReady} title={connectTitle}>Conectar Google</a> : <>
+          <button type="button" disabled={busy || !enabled || !status.activationReady} title={!status.activationReady ? 'Sincronização desabilitada pela feature flag' : undefined} onClick={() => void run(() => jsonRequest('/api/contatos/google/sync', { method: 'POST', body: JSON.stringify({ sources: includeOther ? ['contacts', 'other_contacts'] : ['contacts'] }) }), 'Sincronização finalizada.')}>Sincronizar agora</button>
           <label className={styles.includeOther}><input type="checkbox" checked={includeOther} onChange={event => setIncludeOther(event.target.checked)} /> Incluir Outros contatos (somente leitura)</label>
           <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Desconectar ${status.account?.email}? Isso remove apenas a autorização e o mapeamento Google deste usuário. A conexão Gmail não será alterada.`)) void run(() => jsonRequest('/api/contatos/google/disconnect', { method: 'DELETE' }), 'Contatos Google desconectados; Gmail permanece conectado.') }}>Desconectar</button>
         </>}
       </div>
     </div>
-    {!status?.connected && <p className={styles.googleHint}>{!enabled || status?.migrationReady === false ? 'Sincronização bloqueada até aplicar e homologar a migration definitiva.' : !status?.configurationReady ? 'Falta configurar a callback dedicada e a autorização Google. Nenhuma configuração foi alterada nesta etapa.' : 'A autorização de contatos é opcional e não interfere no Gmail.'}</p>}
+    {!status?.connected && <p className={styles.googleHint}>{integrationMessage}</p>}
     {status?.connected && <>
       <div className={styles.googleStats}><span>{status.counts?.imported ?? 0} mapeados</span><span>{status.counts?.synced ?? 0} sincronizados</span><span>{status.counts?.pending ?? 0} pendentes</span><span>{status.counts?.conflicts ?? 0} conflitos</span><span>{status.counts?.errors ?? 0} erros</span><span>Última sincronização: {latest ? new Date(latest).toLocaleString('pt-BR') : 'ainda não realizada'}</span></div>
-      {!status.activationReady && <p className={styles.googleHint}>Sincronização, prévia e importação estão bloqueadas até aplicar e homologar a migration definitiva.</p>}
+      {!status.activationReady && <p className={styles.googleHint}>Integração Google desabilitada pela feature flag. A agenda local continua disponível.</p>}
       <div className={styles.googleActions}><button type="button" disabled={busy || !enabled || !status.activationReady} onClick={() => void showPreview('contacts')}>Prévia e importar contatos</button><button type="button" disabled={busy || !enabled || !status.activationReady || !status.account?.scopes?.includes('https://www.googleapis.com/auth/contacts.other.readonly')} onClick={() => void showPreview('other_contacts')}>Prévia de Outros contatos</button></div>
       {status.counts?.errors ? <button type="button" className={styles.reprocess} disabled={busy || !enabled || !status.activationReady} onClick={() => void run(() => jsonRequest('/api/contatos/google/queue/reprocess', { method: 'POST', body: '{}' }), 'Operações disponíveis foram recolocadas na fila.')}>Reprocessar operações com erro</button> : null}
       {!!status.conflicts?.length && <div className={styles.conflicts}><strong>Resolver conflitos</strong>{status.conflicts.map(conflict => <div key={conflict.id}><span>{conflict.changed_fields.join(', ')}</span><button disabled={busy} onClick={() => void resolve(conflict.id, 'keep_crm')}>Manter CRM</button><button disabled={busy} onClick={() => void resolve(conflict.id, 'keep_google')}>Manter Google</button><button disabled={busy} onClick={() => void startReview(conflict.id)}>Revisar e mesclar</button><button disabled={busy} onClick={() => void resolve(conflict.id, 'keep_separate')}>Separar</button></div>)}</div>}

@@ -40,7 +40,13 @@ export function getContactsGoogleConfig() {
     validRedirect = url.pathname === callbackPath && !url.search && !url.hash &&
       (url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))
   } catch { /* configuração ausente */ }
-  return { clientId, clientSecret, encryptionKey, redirectUri, configured: Boolean(clientId && clientSecret && encryptionKey && validRedirect) }
+  const requirements = {
+    clientIdPresent: Boolean(clientId),
+    clientSecretPresent: Boolean(clientSecret),
+    encryptionKeyPresent: Boolean(encryptionKey),
+    redirectUriValid: validRedirect,
+  }
+  return { clientId, clientSecret, encryptionKey, redirectUri, requirements, configured: Object.values(requirements).every(Boolean) }
 }
 
 export function createContactsServiceClient() {
@@ -255,7 +261,8 @@ export async function handleContactsGoogleOAuthCallback(request: Request) {
 
 export async function getContactsGoogleStatus() {
   const context = await getContactsGoogleContext()
-  if (!context.account) return { connected: false, configurationReady: getContactsGoogleConfig().configured, migrationReady: true, activationReady: contactsSyncEnabled(), account: null, counts: null, states: [], history: [], conflicts: [] }
+  const config = getContactsGoogleConfig()
+  if (!context.account) return { connected: false, configurationReady: config.configured, configurationRequirements: config.requirements, migrationReady: true, activationReady: contactsSyncEnabled(), account: null, counts: null, states: [], history: [], conflicts: [] }
   const account = context.account
   const [mappings, mappedContacts, pending, failed, conflicts, conflictRows, states, history] = await Promise.all([
     context.service.from('google_contact_mappings').select('source,contact_id', { count: 'exact' }).eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).eq('suppressed', false),
@@ -271,7 +278,7 @@ export async function getContactsGoogleStatus() {
   if (failure?.error) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
   const activeMappings = mappings.data ?? []
   return {
-    connected: ['connected', 'partial'].includes(account.status), configurationReady: getContactsGoogleConfig().configured, migrationReady: true, activationReady: contactsSyncEnabled(),
+    connected: ['connected', 'partial'].includes(account.status), configurationReady: config.configured, configurationRequirements: config.requirements, migrationReady: true, activationReady: contactsSyncEnabled(),
     account: { id: account.id, email: account.google_email, status: account.status, scopes: account.granted_scopes },
     counts: { imported: mappings.count ?? activeMappings.length, synced: mappedContacts.count ?? 0, pending: pending.count ?? 0, errors: failed.count ?? 0, conflicts: conflicts.count ?? 0 },
     states: states.data ?? [], history: history.data ?? [], conflicts: conflictRows.data ?? [],
