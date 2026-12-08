@@ -25,20 +25,39 @@ export type ContactInput = {
   linkId?: string
 }
 
-export async function saveContact(input: ContactInput): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
-  const tenant = await requireTenantContext()
-  const supabase = await createClient()
-  const displayName = input.displayName.trim()
-  if (!displayName || displayName.length > 180) return { ok: false, message: 'Informe um nome válido.' }
-  if (input.methods.length > 40 || input.tags.length > 20) return { ok: false, message: 'Limite de canais ou etiquetas excedido.' }
-  const validation = validateContactMethods(input.methods)
-  if (!validation.ok) return { ok: false, message: validation.message }
+type SaveContactStage = 'validation' | 'google-history-check' | 'rpc' | 'rpc-outcome-unknown'
+
+export type SaveContactResult =
+  | { ok: true; id: string; refreshWarning?: boolean }
+  | { ok: false; message: string; stage: SaveContactStage; outcome?: 'not-saved' | 'unknown'; diagnosticCode?: string }
+
+export async function saveContact(input: ContactInput): Promise<SaveContactResult> {
+  let stage: SaveContactStage = 'validation'
   try {
+    const tenant = await requireTenantContext()
+    const supabase = await createClient()
+    const displayName = String(input?.displayName ?? '').trim()
+    if (!displayName || displayName.length > 180) return { ok: false, message: 'Informe um nome válido.', stage: 'validation', outcome: 'not-saved' }
+    if (!Array.isArray(input.methods) || input.methods.length > 40 || !Array.isArray(input.tags) || input.tags.length > 20) {
+      return { ok: false, message: 'Limite de canais ou etiquetas excedido.', stage: 'validation', outcome: 'not-saved' }
+    }
+    if (!input.methods.every(method => method && (method.kind === 'phone' || method.kind === 'email') && typeof method.value === 'string') || !input.tags.every(tag => typeof tag === 'string')) {
+      return { ok: false, message: 'Confira os canais e etiquetas informados.', stage: 'validation', outcome: 'not-saved' }
+    }
+    const categoryId = String(input.categoryId ?? '').trim()
+    if (!categoryId) return { ok: false, message: 'Selecione uma categoria para o contato.', stage: 'validation', outcome: 'not-saved' }
+    if (!['private', 'company'].includes(input.visibility) || !['local_only', 'bidirectional'].includes(input.syncPreference)) {
+      return { ok: false, message: 'Confira a visibilidade e a preferência de sincronização.', stage: 'validation', outcome: 'not-saved' }
+    }
+    const validation = validateContactMethods(input.methods)
+    if (!validation.ok) return { ok: false, message: validation.message, stage: 'validation', outcome: 'not-saved' }
+
     const googleSyncEnabled = process.env.CONTACTS_GOOGLE_SYNC_ENABLED === 'true'
     if (!googleSyncEnabled && input.syncPreference === 'bidirectional') {
-      return { ok: false, message: 'A integração Google está desabilitada; nenhum dado foi alterado.' }
+      return { ok: false, message: 'A integração Google está desabilitada; nenhum dado foi alterado.', stage: 'validation', outcome: 'not-saved' }
     }
     if (!googleSyncEnabled && input.id) {
+      stage = 'google-history-check'
       const historyService = createContactsServiceClient()
       const [mappings, operations] = await Promise.all([
         historyService.from('google_contact_mappings').select('id').eq('company_id', tenant.companyId).eq('contact_id', input.id).eq('source', 'contacts').limit(1),
@@ -48,16 +67,16 @@ export async function saveContact(input: ContactInput): Promise<{ ok: true; id: 
       if (lookupError) {
         const code = classifyContactsQueryError(lookupError)
         console.error('contacts.save.google-history-check.failed', { error: code, diagnosticCode: getContactsErrorCode(lookupError) })
-        return { ok: false, message: contactsErrorMessage(code) }
+        return { ok: false, message: contactsErrorMessage(code), stage, outcome: 'not-saved', diagnosticCode: getContactsErrorCode(lookupError) }
       }
       const currentContact = await historyService.from('crm_contacts').select('sync_preference').eq('company_id', tenant.companyId).eq('id', input.id).maybeSingle()
       if (currentContact.error) {
         const code = classifyContactsQueryError(currentContact.error)
         console.error('contacts.save.google-preference-check.failed', { error: code, diagnosticCode: getContactsErrorCode(currentContact.error) })
-        return { ok: false, message: contactsErrorMessage(code) }
+        return { ok: false, message: contactsErrorMessage(code), stage, outcome: 'not-saved', diagnosticCode: getContactsErrorCode(currentContact.error) }
       }
       if (currentContact.data?.sync_preference === 'bidirectional' || mappings.data?.length || operations.data?.length) {
-        return { ok: false, message: 'Este contato tem vínculo ou operações Google anteriores. A integração está desabilitada; nenhum dado foi alterado.' }
+        return { ok: false, message: 'Este contato tem vínculo ou operações Google anteriores. A integração está desabilitada; nenhum dado foi alterado.', stage, outcome: 'not-saved' }
       }
     }
     const syncPreference = googleSyncEnabled && input.syncPreference === 'bidirectional' ? 'bidirectional' : 'local_only'
@@ -65,15 +84,16 @@ export async function saveContact(input: ContactInput): Promise<{ ok: true; id: 
       const value = method.value.trim()
       return { kind: method.kind, value, label: (method.label ?? '').slice(0, 40), is_primary: Boolean(method.primary), is_whatsapp: Boolean(method.whatsapp), position: index }
     })
+    stage = 'rpc'
     const { data, error } = await supabase.rpc('save_crm_contact_bundle', {
       p_contact_id: input.id || null,
       p_display_name: displayName,
-      p_organization_name: input.organizationName.trim() || null,
-      p_responsible_name: input.responsibleName.trim() || null,
-      p_job_title: input.jobTitle.trim() || null,
-      p_department: input.department.trim() || null,
-      p_notes: input.notes.trim() || null,
-      p_category_id: input.categoryId,
+      p_organization_name: String(input.organizationName ?? '').trim() || null,
+      p_responsible_name: String(input.responsibleName ?? '').trim() || null,
+      p_job_title: String(input.jobTitle ?? '').trim() || null,
+      p_department: String(input.department ?? '').trim() || null,
+      p_notes: String(input.notes ?? '').trim() || null,
+      p_category_id: categoryId,
       p_is_favorite: input.favorite,
       p_visibility: input.visibility,
       p_sync_preference: syncPreference,
@@ -85,14 +105,33 @@ export async function saveContact(input: ContactInput): Promise<{ ok: true; id: 
     if (error) {
       const code = classifyContactsQueryError(error)
       console.error('contacts.save.failed', { error: code, diagnosticCode: getContactsErrorCode(error) })
-      return { ok: false, message: contactsErrorMessage(code) }
+      return { ok: false, message: contactsErrorMessage(code), stage: 'rpc', outcome: 'not-saved', diagnosticCode: getContactsErrorCode(error) }
     }
-    revalidatePath('/contatos')
-    return { ok: true, id: data as string }
+    if (typeof data !== 'string' || !data) {
+      console.error('contacts.save.result-unconfirmed', { stage: 'rpc', diagnosticCode: 'EMPTY' })
+      return { ok: false, message: 'A gravação foi chamada, mas o resultado não foi confirmado. Atualize a agenda antes de tentar novamente.', stage: 'rpc-outcome-unknown', outcome: 'unknown', diagnosticCode: 'EMPTY' }
+    }
+    try {
+      revalidatePath('/contatos')
+      return { ok: true, id: data }
+    } catch (error) {
+      console.error('contacts.save.revalidation.failed-after-write', { stage: 'revalidation', error: classifyContactsQueryError(error), diagnosticCode: getContactsErrorCode(error) })
+      return { ok: true, id: data, refreshWarning: true }
+    }
   } catch (error) {
     const code = classifyContactsQueryError(error)
-    console.error('contacts.save.unexpected', { error: code, diagnosticCode: getContactsErrorCode(error) })
-    return { ok: false, message: contactsErrorMessage(code) }
+    const diagnosticCode = getContactsErrorCode(error)
+    const outcomeUnknown = stage === 'rpc'
+    console.error('contacts.save.unexpected', { stage, error: code, diagnosticCode, outcome: outcomeUnknown ? 'unknown' : 'not-saved' })
+    return {
+      ok: false,
+      message: outcomeUnknown
+        ? 'Não foi possível confirmar o resultado do salvamento. Atualize a agenda antes de tentar novamente; o contato pode ter sido gravado.'
+        : contactsErrorMessage(code),
+      stage: outcomeUnknown ? 'rpc-outcome-unknown' : stage,
+      outcome: outcomeUnknown ? 'unknown' : 'not-saved',
+      diagnosticCode,
+    }
   }
 }
 

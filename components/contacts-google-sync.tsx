@@ -125,18 +125,19 @@ export function ContactsGoogleSync({ enabled }: { enabled: boolean }) {
     reauthorization_required: 'Autorize novamente a conta Google.',
     awaiting_authorization: 'Conectar contatos Google.',
   } as Record<string, string>)[integrationState] ?? 'Conta Google conectada.'
+  const disabledSummary = integrationState === 'disabled' && !status?.connected
 
-  return <section className={styles.googlePanel} aria-label="Sincronização Google Contatos">
-    <div className={styles.googleHeader}><div><strong>Google Contatos</strong><span>{status?.connected ? `Conectado: ${status.account?.email ?? 'conta Google'}` : 'Integração independente da conexão Gmail'}</span></div>
+  return <section className={`${styles.googlePanel} ${disabledSummary ? styles.googlePanelCompact : ''}`} aria-label="Sincronização Google Contatos">
+    <div className={styles.googleHeader}><div><strong>Google Contatos</strong><span>{status?.connected ? `Conectado: ${status.account?.email ?? 'conta Google'}` : disabledSummary ? 'A agenda local está disponível.' : 'Integração independente da conexão Gmail'}</span></div>
       <div className={styles.googleActions}>
-        {!status?.connected ? <a className={styles.googleConnect} href={canConnectGoogle(integrationState) && status?.migrationReady ? '/api/contatos/google/connect' : undefined} aria-disabled={!canConnectGoogle(integrationState) || !status?.migrationReady} title={connectTitle}>Conectar Google</a> : <>
+        {disabledSummary ? <span className={styles.googleStateTag}>Desabilitado</span> : !status?.connected ? <a className={styles.googleConnect} href={canConnectGoogle(integrationState) && status?.migrationReady ? '/api/contatos/google/connect' : undefined} aria-disabled={!canConnectGoogle(integrationState) || !status?.migrationReady} title={connectTitle}>Conectar Google</a> : <>
           <button type="button" disabled={busy || !enabled || !status.activationReady} title={!status.activationReady ? 'Sincronização desabilitada pela feature flag' : undefined} onClick={() => void run(() => jsonRequest('/api/contatos/google/sync', { method: 'POST', body: JSON.stringify({ sources: includeOther ? ['contacts', 'other_contacts'] : ['contacts'] }) }), 'Sincronização finalizada.')}>Sincronizar agora</button>
           <label className={styles.includeOther}><input type="checkbox" checked={includeOther} onChange={event => setIncludeOther(event.target.checked)} /> Incluir Outros contatos (somente leitura)</label>
           <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Desconectar ${status.account?.email}? Isso remove apenas a autorização e o mapeamento Google deste usuário. A conexão Gmail não será alterada.`)) void run(() => jsonRequest('/api/contatos/google/disconnect', { method: 'DELETE' }), 'Contatos Google desconectados; Gmail permanece conectado.') }}>Desconectar</button>
         </>}
       </div>
     </div>
-    {!status?.connected && <p className={styles.googleHint}>{integrationMessage}</p>}
+    {!status?.connected && !disabledSummary && <p className={styles.googleHint}>{integrationMessage}</p>}
     {status?.connected && <>
       <div className={styles.googleStats}><span>{status.counts?.imported ?? 0} mapeados</span><span>{status.counts?.synced ?? 0} sincronizados</span><span>{status.counts?.pending ?? 0} pendentes</span><span>{status.counts?.conflicts ?? 0} conflitos</span><span>{status.counts?.errors ?? 0} erros</span><span>Última sincronização: {latest ? new Date(latest).toLocaleString('pt-BR') : 'ainda não realizada'}</span></div>
       {!status.activationReady && <p className={styles.googleHint}>Integração Google desabilitada pela feature flag. A agenda local continua disponível.</p>}

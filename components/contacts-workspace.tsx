@@ -6,6 +6,7 @@ import styles from './contacts-workspace.module.css'
 import { ContactsGoogleSync } from './contacts-google-sync'
 import { ContactsImportExport } from './contacts-import-export'
 import { contactCommercialLinkName, contactsErrorMessage } from '@/lib/contacts/diagnostics.mjs'
+import { resolveContactCategoryId } from '@/lib/contacts/contact-utils.mjs'
 
 type Category = { id: string; name: string; is_system?: boolean; can_manage?: boolean }
 type Method = { id?: string; kind: 'phone' | 'email'; value: string; label?: string; is_primary?: boolean; is_whatsapp?: boolean; position?: number }
@@ -42,6 +43,7 @@ export function ContactsWorkspace({ categories: initialCategories, setupReady, s
   const [size, setSize] = useState(25)
   const [loading, setLoading] = useState(false)
   const [message, setMessage] = useState('')
+  const [listError, setListError] = useState('')
   const [editing, setEditing] = useState<Contact | null | false>(false)
   const [detail, setDetail] = useState<Contact | null>(null)
   const [deleting, setDeleting] = useState<Contact | null>(null)
@@ -61,8 +63,9 @@ export function ContactsWorkspace({ categories: initialCategories, setupReady, s
       const result = await response.json()
       if (!response.ok) { failureMessage = contactsErrorMessage(result.error); throw new Error('contacts_request_failed') }
       setData(result)
+      setListError('')
     } catch (error) {
-      if ((error as Error).name !== 'AbortError') setMessage(failureMessage || contactsErrorMessage('contacts_communication_failed'))
+      if ((error as Error).name !== 'AbortError') setListError(failureMessage || contactsErrorMessage('contacts_communication_failed'))
     } finally {
       if (!signal.aborted) setLoading(false)
     }
@@ -122,7 +125,6 @@ export function ContactsWorkspace({ categories: initialCategories, setupReady, s
     <header className={styles.header}>
       <div><p className="page-header-eyebrow">Relacionamento</p><h1 className="page-title">Contatos</h1><p className="page-subtitle">Agenda telefônica e comercial independente de clientes e leads.</p></div>
       <div className={styles.headerActions}>
-        <button type="button" className="btn-base btn-secondary btn-sm" disabled title="Disponível após a integração Google Contacts">Sincronizar Google</button>
         <ContactsImportExport categories={categories} setupReady={setupReady} query={query} category={category} source={source} sync={sync} selectedIds={[...selectedContactIds]} onImported={() => { refresh(); setSelectedContactIds(new Set()) }} />
         <button type="button" className="btn-base btn-primary btn-sm" disabled={!setupReady} onClick={() => setEditing(null)}>＋ Novo contato</button>
       </div>
@@ -130,6 +132,7 @@ export function ContactsWorkspace({ categories: initialCategories, setupReady, s
 
     {!setupReady && <div className={styles.notice} role="status">{setupError ?? 'As categorias não estão disponíveis. A agenda permanece em modo somente leitura até a inicialização ser concluída.'}</div>}
     {message && <div className={styles.notice} role="status"><span>{message}</span><button type="button" onClick={() => setMessage('')} aria-label="Fechar aviso">×</button></div>}
+    {listError && <div className={styles.listError} role="alert"><span>{listError}</span><button type="button" className="btn-base btn-secondary btn-xs" onClick={refresh} disabled={loading}>Tentar carregar novamente</button></div>}
 
     <section className={styles.metrics} aria-label="Indicadores de contatos">
       {[['Total de contatos', metrics?.total], ['Sincronizados', metrics?.synced], ['Somente CRM', metrics?.local], ['Pendentes', metrics?.pending], ['Favoritos', metrics?.favorites]].map(([label, value]) => <article className={styles.metric} key={label as string}><span>{label}</span><strong>{value === undefined ? '—' : Number(value).toLocaleString('pt-BR')}</strong></article>)}
@@ -174,15 +177,16 @@ export function ContactsWorkspace({ categories: initialCategories, setupReady, s
       <footer className={styles.pagination}><span>{data?.total === null || data?.total === undefined ? 'Total indisponível' : `Página ${page} de ${totalPages}`}</span><label>Por página <select value={size} onChange={event => { setSize(Number(event.target.value)); setPage(1) }}>{PAGE_SIZES.map(value => <option key={value}>{value}</option>)}</select></label><div><button type="button" disabled={page <= 1 || loading} onClick={() => setPage(1)}>«</button><button type="button" disabled={page <= 1 || loading} onClick={() => setPage(value => value - 1)}>‹</button><strong>{page}</strong><button type="button" disabled={page >= totalPages || loading} onClick={() => setPage(value => value + 1)}>›</button><button type="button" disabled={page >= totalPages || loading} onClick={() => setPage(totalPages)}>»</button></div></footer>
     </section>
     {deleting && <div className={styles.overlay}><section className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby="delete-contact-title"><header><div>{googleSyncEnabled ? <p>Agenda e Google</p> : <p>Agenda local</p>}<h2 id="delete-contact-title">Opções para {deleting.display_name}</h2></div><button type="button" onClick={() => setDeleting(null)} aria-label="Fechar">×</button></header><div className={styles.detailBody}><p>Os registros comerciais vinculados nunca serão excluídos.</p><button className="btn-base btn-secondary btn-sm" disabled={busy} onClick={() => confirmDelete(deleting, 'crm_only')}>Remover somente do CRM</button>{googleSyncEnabled && deleting.google_contact_mappings?.some(item => item.source === 'contacts' && item.sync_enabled && !item.suppressed) && <><button className="btn-base btn-secondary btn-sm" disabled={busy} onClick={() => confirmDelete(deleting, 'crm_and_google')}>Remover do CRM e Google</button><button className="btn-base btn-secondary btn-sm" disabled={busy} onClick={() => confirmDelete(deleting, 'unlink_google')}>Desvincular e manter nos dois</button></>}</div><footer><button className="btn-base btn-secondary btn-sm" onClick={() => setDeleting(null)}>Cancelar</button></footer></section></div>}
-    {editing !== false && <ContactEditor categories={categories} initial={editing ? editValue : EMPTY} busy={busy} googleSyncEnabled={googleSyncEnabled} syncLocked={editSyncLocked} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); setMessage('Contato salvo.'); refresh() }} />}
+    {editing !== false && <ContactEditor categories={categories} initial={editing ? editValue : EMPTY} busy={busy} googleSyncEnabled={googleSyncEnabled} syncLocked={editSyncLocked} onClose={() => setEditing(false)} onSaved={refreshWarning => { setEditing(false); setMessage(refreshWarning ? 'Contato salvo. A lista pode não ter atualizado; use Atualizar lista para conferir.' : 'Contato salvo.'); refresh() }} />}
     {detail && <ContactDetail contact={detail} onClose={() => setDetail(null)} onEdit={() => editContact(detail)} onChannels={() => setChannelContact(detail)} onUnlink={(type,id) => unlink(detail,type,id)} />}
     {channelContact && <ChannelPicker contact={channelContact} onClose={() => setChannelContact(null)} />}
   </main>
 }
 
-function ContactEditor({ categories, initial, busy, googleSyncEnabled, syncLocked, onClose, onSaved }: { categories: Category[]; initial: ContactInput | null; busy: boolean; googleSyncEnabled: boolean; syncLocked: boolean; onClose: () => void; onSaved: () => void }) {
-  const [form, setForm] = useState<ContactInput>(initial ?? EMPTY)
+function ContactEditor({ categories, initial, busy, googleSyncEnabled, syncLocked, onClose, onSaved }: { categories: Category[]; initial: ContactInput | null; busy: boolean; googleSyncEnabled: boolean; syncLocked: boolean; onClose: () => void; onSaved: (refreshWarning?: boolean) => void }) {
+  const [form, setForm] = useState<ContactInput>(() => ({ ...(initial ?? EMPTY), categoryId: resolveContactCategoryId(initial?.categoryId, categories) }))
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
   const [tagText, setTagText] = useState((initial?.tags ?? []).join(', '))
   const [linkQuery, setLinkQuery] = useState('')
   const [linkLookup, setLinkLookup] = useState<{ query: string; options: CrmOption[]; error: string }>({ query: '', options: [], error: '' })
@@ -203,20 +207,76 @@ function ContactEditor({ categories, initial, busy, googleSyncEnabled, syncLocke
   }) }
   function addMethod(kind: 'phone' | 'email') { setForm(current => ({ ...current, methods: [...current.methods, { kind, value: '', primary: false, whatsapp: false }] })) }
   function removeMethod(index: number) { setForm(current => ({ ...current, methods: current.methods.filter((_, item) => item !== index) })) }
-  async function submit(event: React.FormEvent) { event.preventDefault(); setError(''); if (syncLocked) { setError('Este contato tem vínculo ou operações Google anteriores. A integração está desabilitada; nenhum dado foi alterado.'); return } const tags = tagText.split(',').map(tag => tag.trim()).filter(Boolean); const result = await saveContact({ ...form, tags }); if (result.ok) onSaved(); else setError(result.message ?? 'Não foi possível salvar o contato.') }
+  async function submit(event: React.FormEvent) {
+    event.preventDefault()
+    setError('')
+    if (syncLocked) { setError('Este contato tem vínculo ou operações Google anteriores. A integração está desabilitada; nenhum dado foi alterado.'); return }
+    const categoryId = resolveContactCategoryId(form.categoryId, categories)
+    if (!categoryId) { setError('Selecione uma categoria disponível.'); return }
+    const tags = tagText.split(',').map(tag => tag.trim()).filter(Boolean)
+    setSaving(true)
+    try {
+      const result = await saveContact({ ...form, categoryId, tags })
+      if (result.ok) onSaved(result.refreshWarning)
+      else setError(result.message)
+    } catch {
+      setError('Não foi possível confirmar o salvamento. Atualize a agenda antes de tentar novamente; o contato pode ter sido gravado.')
+    } finally {
+      setSaving(false)
+    }
+  }
   return <div className={styles.overlay} role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}><section className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby="contact-editor-title"><header><div><p>Agenda local</p><h2 id="contact-editor-title">{form.id ? 'Editar contato' : 'Novo contato'}</h2></div><button type="button" onClick={onClose} aria-label="Fechar">×</button></header>
-    <form onSubmit={submit}>{syncLocked && <p className={styles.formError} role="alert">Este contato tem vínculo ou operações Google anteriores. A integração está desabilitada; nenhum dado será alterado.</p>}<div className={styles.formGrid}>
-      <label className={styles.span2}>Nome do cliente, empresa ou contato<input required maxLength={180} value={form.displayName} onChange={event => field('displayName', event.target.value)} autoFocus /></label>
-      <label>Empresa<input maxLength={180} value={form.organizationName} onChange={event => field('organizationName', event.target.value)} /></label><label>Pessoa responsável<input maxLength={180} value={form.responsibleName} onChange={event => field('responsibleName', event.target.value)} /></label>
-      <label>Cargo<input maxLength={120} value={form.jobTitle} onChange={event => field('jobTitle', event.target.value)} /></label><label>Departamento<input maxLength={120} value={form.department} onChange={event => field('department', event.target.value)} /></label>
-      <label>Categoria<select required value={form.categoryId || categories[0]?.id || ''} onChange={event => field('categoryId', event.target.value)}>{categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>Visibilidade<select value={form.visibility} onChange={event => field('visibility', event.target.value as 'private' | 'company')}><option value="private">Privado (somente você)</option><option value="company">Compartilhar com a empresa</option></select></label>
-      <div className={styles.span2}><label>Vínculo opcional com cadastro comercial<input value={linkQuery} onChange={event => setLinkQuery(event.target.value)} placeholder="Pesquisar cliente, lead ou contador" /></label>{form.linkType && form.linkId && <p className="text-xs text-muted">Vínculo selecionado: {form.linkType} · {form.linkId} <button type="button" onClick={() => { field('linkType', undefined); field('linkId', undefined) }}>Remover vínculo</button></p>}{linkError && <small role="status">{linkError}</small>}{linkOptions.map(option => <button type="button" key={`${option.type}:${option.id}`} className="mr-2 mt-2 rounded-full border px-2 py-1 text-xs" onClick={() => { field('linkType', option.type); field('linkId', option.id); setLinkQuery(option.label); setLinkLookup({ query: '', options: [], error: '' }) }}>{option.type === 'customer' ? 'Cliente' : option.type === 'lead' ? 'Lead' : 'Contador'} · {option.label}</button>)}</div>
-      <div className={`${styles.span2} ${styles.methods}`}><div><strong>Telefones e e-mails</strong><div><button type="button" onClick={() => addMethod('phone')}>＋ Telefone</button><button type="button" onClick={() => addMethod('email')}>＋ E-mail</button></div></div>{form.methods.map((method, index) => <div className={styles.methodRow} key={index}><select aria-label="Tipo de contato" value={method.kind} onChange={event => setMethod(index, { kind: event.target.value as 'phone' | 'email', whatsapp: false })}><option value="phone">Telefone</option><option value="email">E-mail</option></select><input aria-label={method.kind === 'phone' ? 'Telefone' : 'E-mail'} required={false} value={method.value} placeholder={method.kind === 'phone' ? '(00) 00000-0000' : 'nome@empresa.com'} onChange={event => setMethod(index, { value: event.target.value })} /><input aria-label="Identificação" value={method.label ?? ''} placeholder="Rótulo" maxLength={40} onChange={event => setMethod(index, { label: event.target.value })} /><label className={styles.check}><input type="checkbox" checked={Boolean(method.primary)} onChange={event => setMethod(index, { primary: event.target.checked })} />Principal</label>{method.kind === 'phone' && <label className={styles.check}><input type="checkbox" checked={Boolean(method.whatsapp)} onChange={event => setMethod(index, { whatsapp: event.target.checked })} />WhatsApp</label>}<button type="button" onClick={() => removeMethod(index)} aria-label="Remover canal">×</button></div>)}</div>
-      <label className={styles.span2}>Etiquetas separadas por vírgula<input value={tagText} onChange={event => setTagText(event.target.value)} placeholder="Ex.: renovação, região sul" /></label>
-      <label className={styles.span2}>Observações<textarea maxLength={10000} rows={3} value={form.notes} onChange={event => field('notes', event.target.value)} /></label>
-      <label className={styles.check}><input type="checkbox" checked={form.favorite} onChange={event => field('favorite', event.target.checked)} />Favorito</label>
-      {googleSyncEnabled ? <label className={styles.span2}>Preferência Google<select value={form.syncPreference} onChange={event => field('syncPreference', event.target.value as ContactInput['syncPreference'])}><option value="local_only">Somente CRM</option><option value="bidirectional">Sincronização bidirecional</option></select><small>Apenas contatos bidirecionais dependem de autorização Google.</small></label> : <p className={styles.span2}>Preferência Google: somente CRM; integração desabilitada.</p>}
-    </div>{error && <p className={styles.formError} role="alert">{error}</p>}<footer><button type="button" className="btn-base btn-secondary btn-sm" onClick={onClose}>Cancelar</button><button type="submit" className="btn-base btn-primary btn-sm" disabled={busy || !categories.length || syncLocked}>{busy ? 'Salvando…' : 'Salvar contato'}</button></footer></form>
+    <form onSubmit={submit}>
+      {syncLocked && <p className={styles.formError} role="alert">Este contato tem vínculo ou operações Google anteriores. A integração está desabilitada; nenhum dado será alterado.</p>}
+      <div className={styles.formGrid}>
+        <section className={`${styles.formSection} ${styles.span2}`}>
+          <h3>Identificação</h3>
+          <div className={styles.formSectionGrid}>
+            <label className={styles.span2}>Nome do cliente, empresa ou contato<input required maxLength={180} value={form.displayName} onChange={event => field('displayName', event.target.value)} autoFocus /></label>
+            <label>Empresa<input maxLength={180} value={form.organizationName} onChange={event => field('organizationName', event.target.value)} /></label>
+            <label>Pessoa responsável<input maxLength={180} value={form.responsibleName} onChange={event => field('responsibleName', event.target.value)} /></label>
+            <label>Cargo<input maxLength={120} value={form.jobTitle} onChange={event => field('jobTitle', event.target.value)} /></label>
+            <label>Departamento<input maxLength={120} value={form.department} onChange={event => field('department', event.target.value)} /></label>
+          </div>
+        </section>
+        <section className={`${styles.formSection} ${styles.span2}`}>
+          <h3>Classificação e visibilidade</h3>
+          <div className={styles.formSectionGrid}>
+            <label>Categoria<select required value={form.categoryId} onChange={event => field('categoryId', event.target.value)}>{categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+            <label>Visibilidade<select value={form.visibility} onChange={event => field('visibility', event.target.value as 'private' | 'company')}><option value="private">Privado (somente você)</option><option value="company">Compartilhar com a empresa</option></select></label>
+            <label className={styles.check}><input type="checkbox" checked={form.favorite} onChange={event => field('favorite', event.target.checked)} />Favorito</label>
+            {googleSyncEnabled ? <label>Preferência Google<select value={form.syncPreference} onChange={event => field('syncPreference', event.target.value as ContactInput['syncPreference'])}><option value="local_only">Somente CRM</option><option value="bidirectional">Sincronização bidirecional</option></select><small>Apenas contatos bidirecionais dependem de autorização Google.</small></label> : <p className={styles.formHint}>Somente CRM. A integração Google está desabilitada.</p>}
+          </div>
+        </section>
+        <section className={`${styles.formSection} ${styles.span2}`}>
+          <h3>Vínculo comercial</h3>
+          <label>Cliente, lead ou contador<input value={linkQuery} onChange={event => setLinkQuery(event.target.value)} placeholder="Pesquisar cadastro comercial" /></label>
+          {form.linkType && form.linkId && <p className={styles.selectedLink}>Vínculo selecionado: {form.linkType} · {form.linkId}<button type="button" onClick={() => { field('linkType', undefined); field('linkId', undefined) }}>Remover vínculo</button></p>}
+          {linkError && <small className={styles.formHint} role="status">{linkError}</small>}
+          <div className={styles.linkOptions}>{linkOptions.map(option => <button type="button" key={`${option.type}:${option.id}`} onClick={() => { field('linkType', option.type); field('linkId', option.id); setLinkQuery(option.label); setLinkLookup({ query: '', options: [], error: '' }) }}>{option.type === 'customer' ? 'Cliente' : option.type === 'lead' ? 'Lead' : 'Contador'} · {option.label}</button>)}</div>
+        </section>
+        <section className={`${styles.formSection} ${styles.span2} ${styles.methods}`}>
+          <div className={styles.sectionHeading}><h3>Telefones e e-mails</h3><div><button type="button" onClick={() => addMethod('phone')}>＋ Telefone</button><button type="button" onClick={() => addMethod('email')}>＋ E-mail</button></div></div>
+          {form.methods.map((method, index) => <div className={styles.methodRow} key={index}>
+            <select aria-label="Tipo de contato" value={method.kind} onChange={event => setMethod(index, { kind: event.target.value as 'phone' | 'email', whatsapp: false })}><option value="phone">Telefone</option><option value="email">E-mail</option></select>
+            <input aria-label={method.kind === 'phone' ? 'Telefone' : 'E-mail'} required={false} value={method.value} placeholder={method.kind === 'phone' ? '(00) 00000-0000' : 'nome@empresa.com'} onChange={event => setMethod(index, { value: event.target.value })} />
+            <input aria-label="Identificação" value={method.label ?? ''} placeholder="Rótulo" maxLength={40} onChange={event => setMethod(index, { label: event.target.value })} />
+            <label className={styles.check}><input type="checkbox" checked={Boolean(method.primary)} onChange={event => setMethod(index, { primary: event.target.checked })} />Principal</label>
+            {method.kind === 'phone' && <label className={styles.check}><input type="checkbox" checked={Boolean(method.whatsapp)} onChange={event => setMethod(index, { whatsapp: event.target.checked })} />WhatsApp</label>}
+            <button className={styles.removeMethod} type="button" onClick={() => removeMethod(index)} aria-label="Remover canal">×</button>
+          </div>)}
+        </section>
+        <section className={`${styles.formSection} ${styles.span2}`}>
+          <h3>Etiquetas e observações</h3>
+          <div className={styles.formSectionGrid}>
+            <label className={styles.span2}>Etiquetas separadas por vírgula<input value={tagText} onChange={event => setTagText(event.target.value)} placeholder="Ex.: renovação, região sul" /></label>
+            <label className={styles.span2}>Observações<textarea maxLength={10000} rows={3} value={form.notes} onChange={event => field('notes', event.target.value)} /></label>
+          </div>
+        </section>
+      </div>
+      {error && <p className={styles.formError} role="alert">{error}</p>}
+      <footer><button type="button" className="btn-base btn-secondary btn-sm" onClick={onClose}>Cancelar</button><button type="submit" className="btn-base btn-primary btn-sm" disabled={busy || saving || !categories.length || syncLocked}>{saving ? 'Salvando…' : 'Salvar contato'}</button></footer>
+    </form>
   </section></div>
 }
 

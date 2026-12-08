@@ -7,7 +7,10 @@ const respond = (body: unknown, status = 200) => Response.json(body, { status, h
 export async function GET() {
   try { return respond(await getContactsGoogleStatus()) }
   catch (error) {
-    if (error instanceof ContactsGoogleError) return respond({ error: error.code }, error.status)
+    if (error instanceof ContactsGoogleError) {
+      if (error.status >= 500) console.error('contacts.google-status.storage-or-configuration.failed', { error: error.code })
+      return respond({ error: error.code }, error.status)
+    }
     if (error instanceof TenantContextError) {
       const code = contactsTenantErrorCode(error.code)
       if (code === 'contacts_communication_failed') console.error('contacts.google-status.tenant-context.failed', { error: code, contextCode: error.code })

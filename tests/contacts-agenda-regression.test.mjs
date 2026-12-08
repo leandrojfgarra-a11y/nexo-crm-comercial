@@ -9,6 +9,7 @@ import {
   getContactsErrorCode,
   googleIntegrationState,
 } from '../lib/contacts/diagnostics.mjs'
+import { resolveContactCategoryId, validateContactMethods } from '../lib/contacts/contact-utils.mjs'
 
 const read = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8')
 
@@ -33,6 +34,59 @@ test('linked and unlinked contacts retain customer, lead, and accountant labels 
   assert.equal(contactCommercialLinkName({ lead_id: 'l1', leads: { person_id: 'p1', people: { name: 'Bruno', trade_name: null } } }), 'Bruno')
   assert.equal(contactCommercialLinkName({ lead_id: 'l2', leads: { person_id: null, people: null } }), null)
   assert.equal(contactCommercialLinkName({ accountant_id: 'a1', accountants: { name: 'Escritório Sul' } }), 'Escritório Sul')
+})
+
+test('new local contact submits the visible first category instead of an empty UUID', async () => {
+  const categories = [{ id: 'category-clients', name: 'Clientes' }, { id: 'category-other', name: 'Outros' }]
+  assert.equal(resolveContactCategoryId('', categories), 'category-clients')
+  assert.equal(resolveContactCategoryId('category-other', categories), 'category-other')
+  assert.equal(resolveContactCategoryId('stale-category', categories), 'category-clients')
+  const workspace = await read('components/contacts-workspace.tsx')
+  const action = await read('app/contatos/actions.ts')
+  assert.match(workspace, /categoryId: resolveContactCategoryId\(initial\?\.categoryId, categories\)/)
+  assert.match(workspace, /value=\{form\.categoryId\}/)
+  assert.match(workspace, /saveContact\(\{ \.\.\.form, categoryId, tags \}\)/)
+  assert.match(action, /if \(!categoryId\) return \{ ok: false, message: 'Selecione uma categoria para o contato\.'/)
+})
+
+test('the reported channels validate with one WhatsApp phone and one email', () => {
+  assert.deepEqual(validateContactMethods([
+    { kind: 'phone', value: '+55 (11) 99999-9999', primary: true, whatsapp: true },
+    { kind: 'email', value: 'teste@example.test', primary: true, whatsapp: false },
+  ]), { ok: true, message: '' })
+})
+
+test('an empty category UUID is classified as invalid input, not a generic contact query failure', () => {
+  assert.equal(classifyContactsQueryError({ code: '22P02' }), 'contacts_invalid_identifier')
+  assert.match(contactsErrorMessage('contacts_invalid_identifier'), /categoria ou o cadastro relacionado/i)
+})
+
+test('Google status checks the authenticated CRM tenant then returns disabled before service storage', async () => {
+  const server = await read('lib/contacts/google-integration.server.ts')
+  const start = server.indexOf('export async function getContactsGoogleStatus()')
+  const end = server.indexOf('\n}\n', start)
+  const status = server.slice(start, end)
+  assert.ok(status.indexOf('await resolveTenantContext(session)') < status.indexOf('if (!activationReady) return'))
+  assert.ok(status.indexOf('if (!activationReady) return') < status.indexOf('getContactsGoogleContext(undefined'))
+  assert.match(status, /configurationRequirements: config\.requirements/)
+  assert.match(status, /activationReady: false/)
+})
+
+test('a new local contact bypasses Google history service preflight while edits retain the mapping guard', async () => {
+  const actions = await read('app/contatos/actions.ts')
+  const save = actions.slice(actions.indexOf('export async function saveContact'), actions.indexOf('export async function deleteContact'))
+  const guard = save.indexOf("if (!googleSyncEnabled && input.id)")
+  const client = save.indexOf('createContactsServiceClient()')
+  const rpc = save.indexOf("supabase.rpc('save_crm_contact_bundle'")
+  assert.ok(guard >= 0 && client > guard && rpc > client)
+  assert.match(save, /outcomeUnknown \? 'unknown' : 'not-saved'/)
+  assert.match(save, /revalidation\.failed-after-write/)
+})
+
+test('narrow contact editor layouts keep the primary and WhatsApp checkboxes visible', async () => {
+  const css = await read('components/contacts-workspace.module.css')
+  assert.doesNotMatch(css, /\.methodRow \.check:nth-last-of-type\(1\)\s*\{\s*display\s*:\s*none/i)
+  assert.match(css, /@media\(max-width:700px\)[\s\S]*?\.methodRow \.check\{grid-column:auto\}/)
 })
 
 test('commercial lookup searches related people and scopes customers, leads, and accountants to the tenant', async () => {
@@ -90,7 +144,7 @@ test('local agenda stays separate from OAuth and the disabled Google feature fla
   assert.match(workspace, /<ContactsGoogleSync enabled=\{setupReady\}/)
   assert.match(google, /canConnectGoogle\(integrationState\)/)
   assert.match(google, /disabled=\{busy \|\| !enabled \|\| !status\.activationReady\}/)
-  assert.match(workspace, /googleSyncEnabled \? <label className=\{styles\.span2\}>Preferência Google/)
+  assert.match(workspace, /googleSyncEnabled \? <label>Preferência Google/)
   assert.match(localActions, /googleSyncEnabled && input\.syncPreference === 'bidirectional' \? 'bidirectional' : 'local_only'/)
   assert.match(localActions, /CONTACTS_GOOGLE_SYNC_ENABLED === 'true' \? mode : 'crm_only'/)
   assert.match(localActions, /createContactsServiceClient\(\)/)
