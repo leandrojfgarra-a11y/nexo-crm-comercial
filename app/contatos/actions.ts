@@ -5,7 +5,6 @@ import { createClient } from '@/lib/supabase/server'
 import { requireTenantContext } from '@/lib/tenant/context'
 import { validateContactMethods } from '@/lib/contacts/contact-utils.mjs'
 import { classifyContactsQueryError, contactsErrorMessage, getContactsErrorCode } from '@/lib/contacts/diagnostics.mjs'
-import { createContactsServiceClient } from '@/lib/contacts/google-integration.server'
 
 export type ContactInput = {
   id?: string
@@ -25,7 +24,7 @@ export type ContactInput = {
   linkId?: string
 }
 
-type SaveContactStage = 'validation' | 'google-history-check' | 'rpc' | 'rpc-outcome-unknown'
+type SaveContactStage = 'validation' | 'rpc' | 'rpc-outcome-unknown'
 
 export type SaveContactResult =
   | { ok: true; id: string; refreshWarning?: boolean }
@@ -34,7 +33,7 @@ export type SaveContactResult =
 export async function saveContact(input: ContactInput): Promise<SaveContactResult> {
   let stage: SaveContactStage = 'validation'
   try {
-    const tenant = await requireTenantContext()
+    await requireTenantContext()
     const supabase = await createClient()
     const displayName = String(input?.displayName ?? '').trim()
     if (!displayName || displayName.length > 180) return { ok: false, message: 'Informe um nome válido.', stage: 'validation', outcome: 'not-saved' }
@@ -55,29 +54,6 @@ export async function saveContact(input: ContactInput): Promise<SaveContactResul
     const googleSyncEnabled = process.env.CONTACTS_GOOGLE_SYNC_ENABLED === 'true'
     if (!googleSyncEnabled && input.syncPreference === 'bidirectional') {
       return { ok: false, message: 'A integração Google está desabilitada; nenhum dado foi alterado.', stage: 'validation', outcome: 'not-saved' }
-    }
-    if (!googleSyncEnabled && input.id) {
-      stage = 'google-history-check'
-      const historyService = createContactsServiceClient()
-      const [mappings, operations] = await Promise.all([
-        historyService.from('google_contact_mappings').select('id').eq('company_id', tenant.companyId).eq('contact_id', input.id).eq('source', 'contacts').limit(1),
-        historyService.from('google_contact_sync_queue').select('id,status').eq('company_id', tenant.companyId).eq('contact_id', input.id).in('status', ['pending', 'processing', 'reconcile', 'failed']).limit(1),
-      ])
-      const lookupError = mappings.error ?? operations.error
-      if (lookupError) {
-        const code = classifyContactsQueryError(lookupError)
-        console.error('contacts.save.google-history-check.failed', { error: code, diagnosticCode: getContactsErrorCode(lookupError) })
-        return { ok: false, message: contactsErrorMessage(code), stage, outcome: 'not-saved', diagnosticCode: getContactsErrorCode(lookupError) }
-      }
-      const currentContact = await historyService.from('crm_contacts').select('sync_preference').eq('company_id', tenant.companyId).eq('id', input.id).maybeSingle()
-      if (currentContact.error) {
-        const code = classifyContactsQueryError(currentContact.error)
-        console.error('contacts.save.google-preference-check.failed', { error: code, diagnosticCode: getContactsErrorCode(currentContact.error) })
-        return { ok: false, message: contactsErrorMessage(code), stage, outcome: 'not-saved', diagnosticCode: getContactsErrorCode(currentContact.error) }
-      }
-      if (currentContact.data?.sync_preference === 'bidirectional' || mappings.data?.length || operations.data?.length) {
-        return { ok: false, message: 'Este contato tem vínculo ou operações Google anteriores. A integração está desabilitada; nenhum dado foi alterado.', stage, outcome: 'not-saved' }
-      }
     }
     const syncPreference = googleSyncEnabled && input.syncPreference === 'bidirectional' ? 'bidirectional' : 'local_only'
     const methods = input.methods.filter(method => method.value.trim()).map((method, index) => {
@@ -132,6 +108,39 @@ export async function saveContact(input: ContactInput): Promise<SaveContactResul
       outcome: outcomeUnknown ? 'unknown' : 'not-saved',
       diagnosticCode,
     }
+  }
+}
+
+export async function setContactFavorite(contactId: string, favorite: boolean): Promise<{ ok: true } | { ok: false; message: string }> {
+  try {
+    const tenant = await requireTenantContext()
+    const supabase = await createClient()
+    if (typeof contactId !== 'string' || !contactId.trim() || typeof favorite !== 'boolean') {
+      return { ok: false, message: 'Contato indisponível.' }
+    }
+    const { data, error } = await supabase.from('crm_contacts')
+      .update({ is_favorite: favorite })
+      .eq('id', contactId)
+      .eq('company_id', tenant.companyId)
+      .is('deleted_at', null)
+      .select('id')
+      .maybeSingle()
+    if (error) {
+      const code = classifyContactsQueryError(error)
+      console.error('contacts.favorite.failed', { error: code, diagnosticCode: getContactsErrorCode(error) })
+      return { ok: false, message: contactsErrorMessage(code) }
+    }
+    if (!data) return { ok: false, message: 'Contato indisponível ou sem permissão para alterá-lo.' }
+    try {
+      revalidatePath('/contatos')
+    } catch (error) {
+      console.error('contacts.favorite.revalidation.failed-after-write', { diagnosticCode: getContactsErrorCode(error) })
+    }
+    return { ok: true }
+  } catch (error) {
+    const code = classifyContactsQueryError(error)
+    console.error('contacts.favorite.unexpected', { error: code, diagnosticCode: getContactsErrorCode(error) })
+    return { ok: false, message: contactsErrorMessage(code) }
   }
 }
 

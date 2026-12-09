@@ -1,7 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState, useTransition } from 'react'
-import { archiveContactCategory, createContactCategory, deleteContact, renameContactCategory, saveContact, unlinkCommercialRecord, type ContactInput } from '@/app/contatos/actions'
+import { useCallback, useEffect, useMemo, useState, useTransition, type ReactNode } from 'react'
+import { archiveContactCategory, createContactCategory, deleteContact, renameContactCategory, saveContact, setContactFavorite, unlinkCommercialRecord, type ContactInput } from '@/app/contatos/actions'
 import styles from './contacts-workspace.module.css'
 import { ContactsGoogleSync } from './contacts-google-sync'
 import { ContactsImportExport } from './contacts-import-export'
@@ -14,6 +14,20 @@ type Contact = { id: string; display_name: string; organization_name: string | n
 type CrmOption = { type: 'customer' | 'lead' | 'accountant'; id: string; label: string }
 type Payload = { rows: Contact[]; total: number | null; page: number; size: number; pages: number | null; metrics: { total: number; synced: number; local: number; pending: number; favorites: number } | null }
 const PAGE_SIZES = [10, 25, 50, 100]
+type ContactActionIconName = 'star' | 'copy' | 'email' | 'whatsapp' | 'view' | 'edit' | 'delete' | 'refresh'
+function ContactActionIcon({ name }: { name: ContactActionIconName }) {
+  const paths: Record<ContactActionIconName, ReactNode> = {
+    star: <path d="m12 3 2.75 5.58 6.16.9-4.46 4.35 1.05 6.14L12 17.07l-5.5 2.9 1.05-6.14L3.1 9.48l6.16-.9L12 3Z" />,
+    copy: <><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></>,
+    email: <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></>,
+    whatsapp: <><path d="M20 11.5a8.2 8.2 0 0 1-12.1 7.2L4 20l1.2-3.4A8.2 8.2 0 1 1 20 11.5Z"/><path d="M8.4 9.1c.4 2.4 2.3 4.3 4.7 4.7"/></>,
+    view: <><path d="M2.5 12s3.2-6 9.5-6 9.5 6 9.5 6-3.2 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></>,
+    edit: <><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/></>,
+    delete: <><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></>,
+    refresh: <><path d="M20 11a8 8 0 0 0-14-5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14 5l2-2"/><path d="M20 20v-4h-4"/></>,
+  }
+  return <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={styles.actionIcon}>{paths[name]}</svg>
+}
 const EMPTY: ContactInput = { displayName: '', organizationName: '', responsibleName: '', jobTitle: '', department: '', notes: '', categoryId: '', favorite: false, visibility: 'private', syncPreference: 'local_only', methods: [{ kind: 'phone', value: '', primary: true, whatsapp: false }, { kind: 'email', value: '', primary: true }], tags: [] }
 const categoryName = (contact: Contact) => Array.isArray(contact.crm_contact_categories) ? contact.crm_contact_categories[0]?.name : contact.crm_contact_categories?.name
 const methodsOf = (contact: Contact) => [...(contact.crm_contact_methods ?? [])].sort((a, b) => Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary)) || (a.position ?? 0) - (b.position ?? 0))
@@ -95,8 +109,7 @@ export function ContactsWorkspace({ categories: initialCategories, setupReady, s
       setMessage('Este contato tem vínculo ou operações Google anteriores. A integração está desabilitada; nenhum dado foi alterado.')
       return
     }
-    const input: ContactInput = { ...inputFromContact(contact), favorite: !contact.is_favorite }
-    startTransition(async () => { const result = await saveContact(input); setMessage(result.ok ? 'Favorito atualizado.' : result.message ?? 'Não foi possível atualizar o favorito.'); if (result.ok) refresh() })
+    startTransition(async () => { const result = await setContactFavorite(contact.id, !contact.is_favorite); setMessage(result.ok ? 'Favorito atualizado.' : result.message ?? 'Não foi possível atualizar o favorito.'); if (result.ok) refresh() })
   }
   function unlink(contact: Contact, type: 'customer' | 'lead' | 'accountant', id: string) {
     if (!window.confirm('Remover somente o vínculo? O cadastro comercial e seu histórico serão preservados.')) return
@@ -145,9 +158,9 @@ export function ContactsWorkspace({ categories: initialCategories, setupReady, s
         <select value={category} onChange={event => { setCategory(event.target.value); setPage(1) }} aria-label="Filtrar categoria"><option value="">Todas as categorias</option>{categories.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
         <select value={source} onChange={event => { setSource(event.target.value); setPage(1) }} aria-label="Filtrar origem"><option value="">Todas as origens</option><option value="crm">CRM</option><option value="google">Google</option><option value="import">Importação</option></select>
         <select value={sync} onChange={event => { setSync(event.target.value); setPage(1) }} aria-label="Filtrar sincronização"><option value="">Todas as situações</option><option value="local_only">Somente local</option><option value="pending">Pendente</option><option value="synced">Sincronizado</option><option value="conflict">Conflito</option><option value="error">Erro</option></select>
-        <button className={styles.refresh} type="button" onClick={refresh} disabled={loading} title="Atualizar lista">↻</button>
+        <button className={styles.refresh} type="button" onClick={refresh} disabled={loading} title="Atualizar lista" aria-label="Atualizar lista"><ContactActionIcon name="refresh" /></button>
       </div>
-      <div className={styles.categoryTools}><span>Gerenciar categorias</span><input value={categoryNameInput} onChange={event => setCategoryNameInput(event.target.value)} maxLength={60} placeholder="Nova categoria" aria-label="Nome da nova categoria" /><button type="button" className="btn-base btn-secondary btn-xs" disabled={!setupReady || busy || !categoryNameInput.trim()} onClick={addCategory}>Adicionar</button>{categories.find(item => item.id === category)?.can_manage && <><input value={categoryEditName} onChange={event => setCategoryEditName(event.target.value)} maxLength={60} placeholder={`Renomear ${categories.find(item => item.id === category)?.name}`} aria-label="Novo nome da categoria" /><button type="button" className="btn-base btn-secondary btn-xs" disabled={busy || !categoryEditName.trim()} onClick={renameCategory}>Renomear</button><button type="button" className="btn-base btn-secondary btn-xs" disabled={busy} onClick={archiveCategory}>Arquivar</button></>}</div>
+      <div className={styles.categoryTools}><span>Gerenciar categorias</span><input value={categoryNameInput} onChange={event => setCategoryNameInput(event.target.value)} maxLength={60} placeholder="Nova categoria" aria-label="Nome da nova categoria" /><button type="button" className={`btn-base btn-primary btn-xs ${styles.categoryAddButton}`} disabled={!setupReady || busy || !categoryNameInput.trim()} onClick={addCategory}><span aria-hidden="true">＋</span>Adicionar</button>{categories.find(item => item.id === category)?.can_manage && <><input value={categoryEditName} onChange={event => setCategoryEditName(event.target.value)} maxLength={60} placeholder={`Renomear ${categories.find(item => item.id === category)?.name}`} aria-label="Novo nome da categoria" /><button type="button" className="btn-base btn-secondary btn-xs" disabled={busy || !categoryEditName.trim()} onClick={renameCategory}>Renomear</button><button type="button" className="btn-base btn-secondary btn-xs" disabled={busy} onClick={archiveCategory}>Arquivar</button></>}</div>
       <div className={styles.list} aria-busy={loading}>
         {loading && <div className={styles.loading}>Atualizando contatos…</div>}
         {!loading && !rows.length && <div className={styles.empty}><strong>{query ? 'Nenhum contato encontrado' : 'Sua agenda ainda está vazia'}</strong><span>Cadastre contatos pessoais ou comerciais sem criar um cliente ou lead.</span><button type="button" className="btn-base btn-primary btn-sm" disabled={!setupReady} onClick={() => setEditing(null)}>＋ Novo contato</button></div>}
@@ -163,13 +176,13 @@ export function ContactsWorkspace({ categories: initialCategories, setupReady, s
             <div className={styles.badges}><span className={styles.categoryBadge}>{categoryName(contact) ?? 'Sem categoria'}</span><span className={contact.visibility === 'company' ? styles.sharedBadge : styles.privateBadge}>{contact.visibility === 'company' ? 'Compartilhado' : 'Privado'}</span>{contact.sync_status === 'pending' && <span className={styles.pendingBadge}>Pendente Google</span>}</div>
             <div className={styles.actions}>
               <label className={styles.selectContact} title="Selecionar para exportação"><input type="checkbox" checked={selectedContactIds.has(contact.id)} onChange={event => setSelectedContactIds(current => { const next = new Set(current); if (event.target.checked) next.add(contact.id); else next.delete(contact.id); return next })} aria-label={`Selecionar ${contact.display_name} para exportação`} /></label>
-              <button className={styles.actionFavorite} type="button" title={contact.is_favorite ? 'Remover dos favoritos' : 'Favoritar'} aria-label={contact.is_favorite ? 'Remover dos favoritos' : 'Favoritar'} onClick={() => toggleFavorite(contact)}>{contact.is_favorite ? String.fromCharCode(9733) : String.fromCharCode(9734)}</button>
-              {phone && <button className={styles.actionCopy} type="button" title="Copiar telefone principal" aria-label="Copiar telefone principal" onClick={() => void navigator.clipboard.writeText(phone).then(() => setMessage('Telefone copiado.')).catch(() => setMessage('Não foi possível copiar o telefone.'))}>&#9635;</button>}
-              {email && <button className={styles.actionCopy} type="button" title="Copiar e-mail principal" aria-label="Copiar e-mail principal" onClick={() => void navigator.clipboard.writeText(email).then(() => setMessage('E-mail copiado.')).catch(() => setMessage('Não foi possível copiar o e-mail.'))}>&#9635;</button>}
-              {email && <button className={styles.actionEmail} type="button" onClick={() => setChannelContact(contact)} title="Escrever e-mail" aria-label="Escrever e-mail">&#9993;</button>}
-              {methods.some(method => method.kind === 'phone' && whatsappNumber(method.value)) && <button className={styles.actionWhatsApp} type="button" onClick={() => setChannelContact(contact)} title="Abrir WhatsApp" aria-label="Abrir WhatsApp">WA</button>}
-              <button className={styles.actionView} type="button" title="Visualizar" aria-label="Visualizar" onClick={() => setDetail(contact)}>&#9673;</button>
-              <button className={styles.actionEdit} type="button" title="Editar" aria-label="Editar" onClick={() => editContact(contact)}>&#9998;</button><button className={styles.actionDelete} type="button" title="Excluir" aria-label="Excluir" onClick={() => removeContact(contact)}>&#9003;</button>
+              <button className={styles.actionFavorite} type="button" title={contact.is_favorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'} aria-label={`${contact.is_favorite ? 'Remover dos favoritos de' : 'Adicionar aos favoritos de'} ${contact.display_name}`} aria-pressed={contact.is_favorite} disabled={busy} onClick={() => toggleFavorite(contact)}><ContactActionIcon name="star" /></button>
+              {phone && <button className={styles.actionCopy} type="button" title="Copiar telefone principal" aria-label={`Copiar telefone principal de ${contact.display_name}`} disabled={busy} onClick={() => void navigator.clipboard.writeText(phone).then(() => setMessage('Telefone copiado.')).catch(() => setMessage('Não foi possível copiar o telefone.'))}><ContactActionIcon name="copy" /></button>}
+              {email && <button className={styles.actionCopy} type="button" title="Copiar e-mail principal" aria-label={`Copiar e-mail principal de ${contact.display_name}`} disabled={busy} onClick={() => void navigator.clipboard.writeText(email).then(() => setMessage('E-mail copiado.')).catch(() => setMessage('Não foi possível copiar o e-mail.'))}><ContactActionIcon name="copy" /></button>}
+              {email && <button className={styles.actionEmail} type="button" onClick={() => setChannelContact(contact)} title="Escrever e-mail" aria-label={`Escrever e-mail para ${contact.display_name}`}><ContactActionIcon name="email" /></button>}
+              {methods.some(method => method.kind === 'phone' && whatsappNumber(method.value)) && <button className={styles.actionWhatsApp} type="button" onClick={() => setChannelContact(contact)} title="Abrir WhatsApp" aria-label={`Abrir WhatsApp para ${contact.display_name}`}><ContactActionIcon name="whatsapp" /></button>}
+              <button className={styles.actionView} type="button" title="Visualizar contato" aria-label={`Visualizar contato ${contact.display_name}`} onClick={() => setDetail(contact)}><ContactActionIcon name="view" /></button>
+              <button className={styles.actionEdit} type="button" title="Editar contato" aria-label={`Editar contato ${contact.display_name}`} onClick={() => editContact(contact)}><ContactActionIcon name="edit" /></button><button className={styles.actionDelete} type="button" title="Excluir contato" aria-label={`Excluir contato ${contact.display_name}`} onClick={() => removeContact(contact)}><ContactActionIcon name="delete" /></button>
             </div>
           </article>
         })}

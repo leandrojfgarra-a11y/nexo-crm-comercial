@@ -120,3 +120,17 @@
 :global(.dark-theme) .googleStateTag{border-color:#354963;background:#1b293c;color:#a5b4c9}
 :global(.dark-theme) .listError{border-color:#7a2d3e;background:#3b2328;color:#ffb0b8}
 @media(max-width:700px){.formSectionGrid{grid-template-columns:1fr}.formSectionGrid .span2{grid-column:auto}.methodRow{grid-template-columns:80px minmax(0,1fr) 32px}.methodRow input[aria-label="Identificação"]{grid-column:2}.methodRow .check{grid-column:auto}.methodRow .removeMethod{grid-column:3;grid-row:1}.listError{align-items:flex-start;flex-direction:column}.googlePanelCompact .googleHeader>div:first-child{align-items:flex-start;flex-direction:column;gap:2px}}
+.actionIcon{display:block;width:15px;height:15px;flex:none}
+.categoryTools>span{color:var(--text,#172033);font-size:11px;font-weight:750}
+.categoryTools .categoryAddButton{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:30px;padding:5px 10px;border:1px solid var(--primary,#2878d0);border-radius:7px;background:var(--primary,#2878d0);color:#fff;font-size:10px;font-weight:700}
+.categoryTools .categoryAddButton:hover:not(:disabled){filter:brightness(.94)}
+.categoryTools .categoryAddButton:disabled{opacity:.55;cursor:not-allowed}
+.pagination{border-top-color:var(--border,#cbd5e1)}
+.selectContact input{color-scheme:light}
+.actions .actionFavorite[aria-pressed="true"]{border-color:#f3d36c;background:#fff4c2;color:#8a5900}
+.actions .actionFavorite[aria-pressed="false"]{border-color:var(--border,#d6dfeb);background:var(--background,#f8fafc);color:var(--text-muted,#64748b)}
+:global(.dark-theme) .categoryTools>span{color:#d5deeb}
+:global(.dark-theme) .pagination{border-top-color:#354963}
+:global(.dark-theme) .selectContact input{color-scheme:dark;accent-color:#7cb7ff}
+:global(.dark-theme) .actions .actionFavorite[aria-pressed="true"]{border-color:#8a6421;background:#5b441b;color:#ffe08a}
+:global(.dark-theme) .actions .actionFavorite[aria-pressed="false"]{border-color:#43556d;background:#1a2a3f;color:#a5b4c9}
