@@ -34,10 +34,10 @@ const messageFor = (code: string) => ({
   quota_limited: 'A cota Google foi atingida. Aguarde e tente novamente.',
 }[code] ?? contactsErrorMessage(code))
 
-export function ContactsGoogleSync({ enabled }: { enabled: boolean }) {
+export function ContactsGoogleSync({ moduleReady }: { moduleReady: boolean }) {
   const [status, setStatus] = useState<Status | null>(null)
   const [statusFailed, setStatusFailed] = useState(false)
-  const [statusLoading, setStatusLoading] = useState(enabled)
+  const [statusLoading, setStatusLoading] = useState(moduleReady)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [preview, setPreview] = useState<Preview | null>(null)
@@ -46,12 +46,12 @@ export function ContactsGoogleSync({ enabled }: { enabled: boolean }) {
   const [includeOther, setIncludeOther] = useState(false)
 
   const refresh = useCallback(async () => {
-    if (!enabled) { setStatus(null); setStatusFailed(false); setStatusLoading(false); return }
+    if (!moduleReady) { setStatus(null); setStatusFailed(false); setStatusLoading(false); return }
     setStatusLoading(true)
     try { setStatus(await jsonRequest('/api/contatos/google/status')); setStatusFailed(false) }
     catch (error) { setStatus(null); setStatusFailed(true); setNotice(messageFor(error instanceof Error ? error.message : '')) }
     finally { setStatusLoading(false) }
-  }, [enabled])
+  }, [moduleReady])
   useEffect(() => {
     const timer = window.setTimeout(() => { void refresh() }, 0)
     return () => window.clearTimeout(timer)
@@ -99,7 +99,7 @@ export function ContactsGoogleSync({ enabled }: { enabled: boolean }) {
     await run(() => jsonRequest(`/api/contatos/google/conflicts/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ resolution: 'merge', mergeValues }) }), 'Conflito mesclado; sincronização enfileirada.')
   }
   const latest = status?.states?.map(item => item.last_incremental_sync_at ?? item.last_full_sync_at).filter(Boolean).sort().at(-1)
-  const integrationState = googleIntegrationState({ moduleReady: enabled, status, failed: statusFailed, loading: statusLoading })
+  const integrationState = googleIntegrationState({ moduleReady, status, failed: statusFailed, loading: statusLoading })
   const missingRequirements = [
     ['clientIdPresent', 'ID OAuth'], ['clientSecretPresent', 'segredo OAuth'],
     ['encryptionKeyPresent', 'chave de criptografia'], ['redirectUriValid', 'callback'],
@@ -126,12 +126,13 @@ export function ContactsGoogleSync({ enabled }: { enabled: boolean }) {
     awaiting_authorization: 'Conectar contatos Google.',
   } as Record<string, string>)[integrationState] ?? 'Conta Google conectada.'
   const disabledSummary = integrationState === 'disabled' && !status?.connected
+  const statusUnavailable = integrationState === 'communication_failed'
 
   return <section className={`${styles.googlePanel} ${disabledSummary ? styles.googlePanelCompact : ''}`} aria-label="Sincronização Google Contatos">
     <div className={styles.googleHeader}><div><strong>Google Contatos</strong><span>{status?.connected ? `Conectado: ${status.account?.email ?? 'conta Google'}` : disabledSummary ? 'A agenda local está disponível.' : 'Integração independente da conexão Gmail'}</span></div>
       <div className={styles.googleActions}>
-        {disabledSummary ? <span className={styles.googleStateTag}>Desabilitado</span> : !status?.connected ? <a className={styles.googleConnect} href={canConnectGoogle(integrationState) && status?.migrationReady ? '/api/contatos/google/connect' : undefined} aria-disabled={!canConnectGoogle(integrationState) || !status?.migrationReady} title={connectTitle}>Conectar Google</a> : <>
-          <button type="button" disabled={busy || !enabled || !status.activationReady} title={!status.activationReady ? 'Sincronização desabilitada pela feature flag' : undefined} onClick={() => void run(() => jsonRequest('/api/contatos/google/sync', { method: 'POST', body: JSON.stringify({ sources: includeOther ? ['contacts', 'other_contacts'] : ['contacts'] }) }), 'Sincronização finalizada.')}>Sincronizar agora</button>
+        {disabledSummary ? <span className={styles.googleStateTag}>Desabilitado</span> : statusUnavailable ? <span className={styles.googleStateTag} role="status">Status indisponível</span> : !status?.connected ? <a className={styles.googleConnect} href={canConnectGoogle(integrationState) && status?.migrationReady ? '/api/contatos/google/connect' : undefined} aria-disabled={!canConnectGoogle(integrationState) || !status?.migrationReady} title={connectTitle}>Conectar Google</a> : <>
+          <button type="button" disabled={busy || !moduleReady || !status.activationReady} title={!status.activationReady ? 'Sincronização desabilitada pela feature flag' : undefined} onClick={() => void run(() => jsonRequest('/api/contatos/google/sync', { method: 'POST', body: JSON.stringify({ sources: includeOther ? ['contacts', 'other_contacts'] : ['contacts'] }) }), 'Sincronização finalizada.')}>Sincronizar agora</button>
           <label className={styles.includeOther}><input type="checkbox" checked={includeOther} onChange={event => setIncludeOther(event.target.checked)} /> Incluir Outros contatos (somente leitura)</label>
           <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Desconectar ${status.account?.email}? Isso remove apenas a autorização e o mapeamento Google deste usuário. A conexão Gmail não será alterada.`)) void run(() => jsonRequest('/api/contatos/google/disconnect', { method: 'DELETE' }), 'Contatos Google desconectados; Gmail permanece conectado.') }}>Desconectar</button>
         </>}
@@ -141,8 +142,8 @@ export function ContactsGoogleSync({ enabled }: { enabled: boolean }) {
     {status?.connected && <>
       <div className={styles.googleStats}><span>{status.counts?.imported ?? 0} mapeados</span><span>{status.counts?.synced ?? 0} sincronizados</span><span>{status.counts?.pending ?? 0} pendentes</span><span>{status.counts?.conflicts ?? 0} conflitos</span><span>{status.counts?.errors ?? 0} erros</span><span>Última sincronização: {latest ? new Date(latest).toLocaleString('pt-BR') : 'ainda não realizada'}</span></div>
       {!status.activationReady && <p className={styles.googleHint}>Integração Google desabilitada pela feature flag. A agenda local continua disponível.</p>}
-      <div className={styles.googleActions}><button type="button" disabled={busy || !enabled || !status.activationReady} onClick={() => void showPreview('contacts')}>Prévia e importar contatos</button><button type="button" disabled={busy || !enabled || !status.activationReady || !status.account?.scopes?.includes('https://www.googleapis.com/auth/contacts.other.readonly')} onClick={() => void showPreview('other_contacts')}>Prévia de Outros contatos</button></div>
-      {status.counts?.errors ? <button type="button" className={styles.reprocess} disabled={busy || !enabled || !status.activationReady} onClick={() => void run(() => jsonRequest('/api/contatos/google/queue/reprocess', { method: 'POST', body: '{}' }), 'Operações disponíveis foram recolocadas na fila.')}>Reprocessar operações com erro</button> : null}
+      <div className={styles.googleActions}><button type="button" disabled={busy || !moduleReady || !status.activationReady} onClick={() => void showPreview('contacts')}>Prévia e importar contatos</button><button type="button" disabled={busy || !moduleReady || !status.activationReady || !status.account?.scopes?.includes('https://www.googleapis.com/auth/contacts.other.readonly')} onClick={() => void showPreview('other_contacts')}>Prévia de Outros contatos</button></div>
+      {status.counts?.errors ? <button type="button" className={styles.reprocess} disabled={busy || !moduleReady || !status.activationReady} onClick={() => void run(() => jsonRequest('/api/contatos/google/queue/reprocess', { method: 'POST', body: '{}' }), 'Operações disponíveis foram recolocadas na fila.')}>Reprocessar operações com erro</button> : null}
       {!!status.conflicts?.length && <div className={styles.conflicts}><strong>Resolver conflitos</strong>{status.conflicts.map(conflict => <div key={conflict.id}><span>{conflict.changed_fields.join(', ')}</span><button disabled={busy} onClick={() => void resolve(conflict.id, 'keep_crm')}>Manter CRM</button><button disabled={busy} onClick={() => void resolve(conflict.id, 'keep_google')}>Manter Google</button><button disabled={busy} onClick={() => void startReview(conflict.id)}>Revisar e mesclar</button><button disabled={busy} onClick={() => void resolve(conflict.id, 'keep_separate')}>Separar</button></div>)}</div>}
       {status.history?.length ? <details className={styles.syncHistory}><summary>Histórico recente</summary>{status.history.map(run => <p key={run.id}>{new Date(run.started_at).toLocaleString('pt-BR')} · {run.source} · {run.operation} · {run.status}{run.error_code ? ` (${run.error_code})` : ''}</p>)}</details> : null}
     </>}

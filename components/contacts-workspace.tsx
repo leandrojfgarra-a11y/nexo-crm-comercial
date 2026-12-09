@@ -134,7 +134,7 @@ export function ContactsWorkspace({ categories: initialCategories, setupReady, s
   }
 
   return <main className={styles.page}>
-    <ContactsGoogleSync enabled={setupReady} />
+    <ContactsGoogleSync moduleReady={setupReady} />
     <header className={styles.header}>
       <div><p className="page-header-eyebrow">Relacionamento</p><h1 className="page-title">Contatos</h1><p className="page-subtitle">Agenda telefônica e comercial independente de clientes e leads.</p></div>
       <div className={styles.headerActions}>

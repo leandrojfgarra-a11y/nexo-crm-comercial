@@ -9,6 +9,7 @@ import { createPeopleOAuthState, verifyPeopleOAuthState } from '@/lib/gmail/peop
 import { createGmailTokenCoordinator } from '@/lib/gmail/token-coordinator.mjs'
 import { decryptGmailToken, encryptGmailToken } from '@/lib/gmail/server'
 import { CONTACTS_GOOGLE_SCOPES, DEFAULT_GOOGLE_CATEGORY, GOOGLE_CONTACTS_SCOPES, GOOGLE_PERSON_FIELDS, buildGoogleContactPayload, classifyContactsApiStatus, collectGooglePeoplePages, hasContactsGooglePermissions, normalizeContactsGoogleIdentity, normalizeContactsGoogleScopes, normalizeGooglePerson, normalizeGoogleContactEmail, normalizeGoogleContactPhone, projectManagedContact, reconcileManagedContact, retryDelayMs, resolveAmbiguousCreateRetry, mergeGoogleUserDefined } from './google-people.mjs'
+import { createContactsGoogleStatusDiagnostics } from './google-status-diagnostics.mjs'
 
 const STATE_COOKIE = 'nexo_contacts_google_oauth_state'
 const STATE_BINDING = 'independent-contacts-v1'
@@ -61,16 +62,27 @@ type ContactsResolvedContext = {
   tenant: Awaited<ReturnType<typeof resolveTenantContext>>
 }
 
-export async function getContactsGoogleContext(accountId?: string, resolved?: ContactsResolvedContext) {
+type ContactsStatusDiagnostics = ReturnType<typeof createContactsGoogleStatusDiagnostics>
+
+export async function getContactsGoogleContext(accountId?: string, resolved?: ContactsResolvedContext, diagnostics?: ContactsStatusDiagnostics) {
   const session = resolved?.session ?? await createClient()
   const tenant = resolved?.tenant ?? await resolveTenantContext(session)
-  const service = createContactsServiceClient()
+  let service: ReturnType<typeof createContactsServiceClient>
+  try {
+    service = createContactsServiceClient()
+    diagnostics?.record('service_client_init')
+  } catch (error) {
+    diagnostics?.record('service_client_init', error)
+    throw error
+  }
   const { error: probeError } = await service.from('google_contacts_accounts').select('id').limit(0)
+  diagnostics?.record('storage_probe', probeError)
   if (probeError) throw new ContactsGoogleError(['42P01', 'PGRST205', 'PGRST204'].includes(probeError.code ?? '') ? 'migration_required' : 'contacts_storage_unavailable', 503)
   let query = service.from('google_contacts_accounts').select('*').eq('company_id', tenant.companyId).eq('connected_by', tenant.userId)
   if (accountId) query = query.eq('id', accountId)
   else query = query.eq('is_active', true)
   const { data: account, error } = await query.order('authorized_at', { ascending: false }).limit(1).maybeSingle()
+  diagnostics?.record('account_lookup', error)
   if (error) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
   return { session, service, tenant, account }
 }
@@ -264,19 +276,31 @@ export async function handleContactsGoogleOAuthCallback(request: Request) {
   }
 }
 
-export async function getContactsGoogleStatus() {
+export async function getContactsGoogleStatus(options: {
+  activationEnabled: boolean
+  configuration: ReturnType<typeof getContactsGoogleConfig>
+  diagnostics: ContactsStatusDiagnostics
+}) {
   // Status is an administrative CRM feature even when Google sync is off.
   // Resolve the authenticated tenant first, then avoid service-role storage
   // and Google-specific tables for the disabled state.
-  const session = await createClient()
-  const tenant = await resolveTenantContext(session)
-  const config = getContactsGoogleConfig()
-  const activationReady = contactsSyncEnabled()
+  const { activationEnabled: activationReady, configuration: config, diagnostics } = options
+  diagnostics.record('status_gate')
+  let session: Awaited<ReturnType<typeof createClient>>
+  let tenant: Awaited<ReturnType<typeof resolveTenantContext>>
+  try {
+    session = await createClient()
+    tenant = await resolveTenantContext(session)
+    diagnostics.record('session_tenant_context')
+  } catch (error) {
+    diagnostics.record('session_tenant_context', error)
+    throw error
+  }
   if (!activationReady) return {
     connected: false, configurationReady: config.configured, configurationRequirements: config.requirements,
     migrationReady: true, activationReady: false, account: null, counts: null, states: [], history: [], conflicts: [],
   }
-  const context = await getContactsGoogleContext(undefined, { session, tenant })
+  const context = await getContactsGoogleContext(undefined, { session, tenant }, diagnostics)
   if (!context.account) return { connected: false, configurationReady: config.configured, configurationRequirements: config.requirements, migrationReady: true, activationReady, account: null, counts: null, states: [], history: [], conflicts: [] }
   const account = context.account
   const [mappings, mappedContacts, pending, failed, conflicts, conflictRows, states, history] = await Promise.all([
@@ -289,6 +313,14 @@ export async function getContactsGoogleStatus() {
     context.service.from('google_contact_sync_states').select('source,status,last_full_sync_at,last_incremental_sync_at').eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).order('source'),
     context.service.from('google_contact_sync_runs').select('id,source,operation,status,created_count,updated_count,removed_count,error_code,started_at,finished_at').eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).order('started_at', { ascending: false }).limit(10),
   ])
+  diagnostics.record('mapping_counts', mappings.error)
+  diagnostics.record('mapped_contact_counts', mappedContacts.error)
+  diagnostics.record('pending_queue', pending.error)
+  diagnostics.record('failed_queue', failed.error)
+  diagnostics.record('conflict_counts', conflicts.error)
+  diagnostics.record('conflict_rows', conflictRows.error)
+  diagnostics.record('sync_states', states.error)
+  diagnostics.record('sync_history', history.error)
   const failure = [mappings, mappedContacts, pending, failed, conflicts, conflictRows, states, history].find(result => result.error)
   if (failure?.error) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
   const activeMappings = mappings.data ?? []
