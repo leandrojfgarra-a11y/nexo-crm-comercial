@@ -61,13 +61,15 @@ test('an empty category UUID is classified as invalid input, not a generic conta
   assert.match(contactsErrorMessage('contacts_invalid_identifier'), /categoria ou o cadastro relacionado/i)
 })
 
-test('Google status checks the authenticated CRM tenant then returns disabled before service storage', async () => {
+test('Google status checks the authenticated CRM tenant then returns disabled before Google storage', async () => {
   const server = await read('lib/contacts/google-integration.server.ts')
   const start = server.indexOf('export async function getContactsGoogleStatus(')
   const end = server.indexOf('\nfunction googlePersonUrl', start)
   const status = server.slice(start, end)
   assert.ok(status.indexOf('await resolveTenantContext(session)') < status.indexOf('if (!activationReady) return'))
-  assert.ok(status.indexOf('if (!activationReady) return') < status.indexOf('getContactsGoogleContext(undefined'))
+  assert.ok(status.indexOf('if (!activationReady) return') < status.indexOf("session.from('google_contacts_accounts')"))
+  assert.match(status, /session\.from\('google_contacts_accounts'\)/)
+  assert.doesNotMatch(status, /getContactsGoogleContext\(|createContactsServiceClient\(/)
   assert.match(status, /diagnostics\.record\('status_gate'/)
   assert.match(status, /configurationRequirements: config\.requirements/)
   assert.match(status, /activationReady: false/)

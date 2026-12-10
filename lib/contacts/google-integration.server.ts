@@ -282,8 +282,7 @@ export async function getContactsGoogleStatus(options: {
   diagnostics: ContactsStatusDiagnostics
 }) {
   // Status is an administrative CRM feature even when Google sync is off.
-  // Resolve the authenticated tenant first, then avoid service-role storage
-  // and Google-specific tables for the disabled state.
+  // Resolve the authenticated tenant first; all status reads use its JWT and RLS.
   const { activationEnabled: activationReady, configuration: config, diagnostics } = options
   diagnostics.record('status_gate')
   let session: Awaited<ReturnType<typeof createClient>>
@@ -300,18 +299,31 @@ export async function getContactsGoogleStatus(options: {
     connected: false, configurationReady: config.configured, configurationRequirements: config.requirements,
     migrationReady: true, activationReady: false, account: null, counts: null, states: [], history: [], conflicts: [],
   }
-  const context = await getContactsGoogleContext(undefined, { session, tenant }, diagnostics)
-  if (!context.account) return { connected: false, configurationReady: config.configured, configurationRequirements: config.requirements, migrationReady: true, activationReady, account: null, counts: null, states: [], history: [], conflicts: [] }
-  const account = context.account
+  // Status reads run with the authenticated user's JWT and existing column grants/RLS.
+  // Token-bearing service access remains isolated to OAuth and synchronization paths.
+  const { error: probeError } = await session.from('google_contacts_accounts').select('id').limit(0)
+  diagnostics.record('storage_probe', probeError)
+  if (probeError) throw new ContactsGoogleError(['42P01', 'PGRST205', 'PGRST204'].includes(probeError.code ?? '') ? 'migration_required' : 'contacts_storage_unavailable', 503)
+
+  const accountQuery = session.from('google_contacts_accounts')
+    .select('id,company_id,connected_by,google_email,status,is_active,granted_scopes,authorized_at')
+    .eq('company_id', tenant.companyId)
+    .eq('connected_by', tenant.userId)
+    .eq('is_active', true)
+  const { data: account, error: accountError } = await accountQuery
+    .order('authorized_at', { ascending: false }).limit(1).maybeSingle()
+  diagnostics.record('account_lookup', accountError)
+  if (accountError) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
+  if (!account) return { connected: false, configurationReady: config.configured, configurationRequirements: config.requirements, migrationReady: true, activationReady, account: null, counts: null, states: [], history: [], conflicts: [] }
   const [mappings, mappedContacts, pending, failed, conflicts, conflictRows, states, history] = await Promise.all([
-    context.service.from('google_contact_mappings').select('source,contact_id', { count: 'exact' }).eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).eq('suppressed', false),
-    context.service.from('google_contact_mappings').select('id', { count: 'exact', head: true }).eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).eq('suppressed', false).not('contact_id', 'is', null),
-    context.service.from('google_contact_sync_queue').select('id', { count: 'exact', head: true }).eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).in('status', ['pending', 'processing', 'reconcile']),
-    context.service.from('google_contact_sync_queue').select('id', { count: 'exact', head: true }).eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).eq('status', 'failed'),
-    context.service.from('google_contact_conflicts').select('id', { count: 'exact', head: true }).eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).eq('status', 'open'),
-    context.service.from('google_contact_conflicts').select('id,contact_id,changed_fields,local_version,created_at').eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).eq('status', 'open').order('created_at', { ascending: false }).limit(20),
-    context.service.from('google_contact_sync_states').select('source,status,last_full_sync_at,last_incremental_sync_at').eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).order('source'),
-    context.service.from('google_contact_sync_runs').select('id,source,operation,status,created_count,updated_count,removed_count,error_code,started_at,finished_at').eq('company_id', context.tenant.companyId).eq('google_account_id', account.id).order('started_at', { ascending: false }).limit(10),
+    session.from('google_contact_mappings').select('id', { count: 'exact', head: true }).eq('company_id', tenant.companyId).eq('google_account_id', account.id).eq('suppressed', false),
+    session.from('google_contact_mappings').select('id', { count: 'exact', head: true }).eq('company_id', tenant.companyId).eq('google_account_id', account.id).eq('suppressed', false).not('contact_id', 'is', null),
+    session.from('google_contact_sync_queue').select('id', { count: 'exact', head: true }).eq('company_id', tenant.companyId).eq('google_account_id', account.id).in('status', ['pending', 'processing', 'reconcile']),
+    session.from('google_contact_sync_queue').select('id', { count: 'exact', head: true }).eq('company_id', tenant.companyId).eq('google_account_id', account.id).eq('status', 'failed'),
+    session.from('google_contact_conflicts').select('id', { count: 'exact', head: true }).eq('company_id', tenant.companyId).eq('google_account_id', account.id).eq('status', 'open'),
+    session.from('google_contact_conflicts').select('id,contact_id,changed_fields,local_version,created_at').eq('company_id', tenant.companyId).eq('google_account_id', account.id).eq('status', 'open').order('created_at', { ascending: false }).limit(20),
+    session.from('google_contact_sync_states').select('source,status,last_full_sync_at,last_incremental_sync_at').eq('company_id', tenant.companyId).eq('google_account_id', account.id).order('source'),
+    session.from('google_contact_sync_runs').select('id,source,operation,status,created_count,updated_count,removed_count,error_code,started_at,finished_at').eq('company_id', tenant.companyId).eq('google_account_id', account.id).order('started_at', { ascending: false }).limit(10),
   ])
   diagnostics.record('mapping_counts', mappings.error)
   diagnostics.record('mapped_contact_counts', mappedContacts.error)
@@ -323,11 +335,10 @@ export async function getContactsGoogleStatus(options: {
   diagnostics.record('sync_history', history.error)
   const failure = [mappings, mappedContacts, pending, failed, conflicts, conflictRows, states, history].find(result => result.error)
   if (failure?.error) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
-  const activeMappings = mappings.data ?? []
   return {
     connected: ['connected', 'partial'].includes(account.status), configurationReady: config.configured, configurationRequirements: config.requirements, migrationReady: true, activationReady,
     account: { id: account.id, email: account.google_email, status: account.status, scopes: account.granted_scopes },
-    counts: { imported: mappings.count ?? activeMappings.length, synced: mappedContacts.count ?? 0, pending: pending.count ?? 0, errors: failed.count ?? 0, conflicts: conflicts.count ?? 0 },
+    counts: { imported: mappings.count ?? 0, synced: mappedContacts.count ?? 0, pending: pending.count ?? 0, errors: failed.count ?? 0, conflicts: conflicts.count ?? 0 },
     states: states.data ?? [], history: history.data ?? [], conflicts: conflictRows.data ?? [],
   }
 }

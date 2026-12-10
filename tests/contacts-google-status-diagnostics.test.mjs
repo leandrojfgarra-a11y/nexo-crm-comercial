@@ -80,7 +80,7 @@ test('sanitizes malformed database codes and only accepts a valid HTTP status', 
   assert.doesNotMatch(JSON.stringify(events), /TOKEN-SECRET|private|42501/)
 })
 
-test('status flow instruments initialization, probe, account and every connected-account query', async () => {
+test('status flow instruments session-scoped probe, account and every connected-account query', async () => {
   const service = await read('../lib/contacts/google-integration.server.ts')
   const route = await read('../app/api/contatos/google/status/route.ts')
   const page = await read('../app/contatos/page.tsx')
@@ -88,10 +88,18 @@ test('status flow instruments initialization, probe, account and every connected
   for (const [stage] of queryStages) {
     assert.ok(service.includes(`diagnostics?.record('${stage}'`) || service.includes(`diagnostics.record('${stage}'`))
   }
-  for (const stage of ['service_client_init', 'session_tenant_context', 'status_gate', 'request_failure']) {
+  for (const stage of ['session_tenant_context', 'status_gate', 'request_failure']) {
     assert.match(service + route, new RegExp(`record\\('${stage}'`))
   }
-  assert.match(service, /\.eq\('company_id', tenant\.companyId\).*\.eq\('connected_by', tenant\.userId\)/s)
+  const statusFlow = service.slice(service.indexOf('export async function getContactsGoogleStatus'), service.indexOf('function googlePersonUrl'))
+  assert.match(statusFlow, /session\.from\('google_contacts_accounts'\)/)
+  assert.match(statusFlow, /\.eq\('company_id', tenant\.companyId\)/)
+  assert.match(statusFlow, /\.eq\('connected_by', tenant\.userId\)/)
+  assert.match(statusFlow, /select\('id,company_id,connected_by,google_email,status,is_active,granted_scopes,authorized_at'\)/)
+  assert.doesNotMatch(statusFlow, /getContactsGoogleContext|createContactsServiceClient|select\('\*'\)/)
+  for (const table of ['google_contact_mappings', 'google_contact_sync_queue', 'google_contact_conflicts', 'google_contact_sync_states', 'google_contact_sync_runs']) {
+    assert.match(statusFlow, new RegExp(`session\\.from\\('${table}'\\)`))
+  }
   assert.match(route, /'X-Contacts-Diagnostic-Id': correlationId/)
   assert.match(route, /Cache-Control': 'private, no-store, max-age=0'/)
   assert.doesNotMatch(route, /diagnosticCode\s*\}/)
@@ -99,10 +107,27 @@ test('status flow instruments initialization, probe, account and every connected
   assert.match(component, /fetch\(url, \{ \.\.\.init, cache: 'no-store'/)
 })
 
+test('status reads use only existing authenticated column grants and owner RLS', async () => {
+  const migration = await read('../supabase/migrations/202611300002_contacts_module.sql')
+  const service = await read('../lib/contacts/google-integration.server.ts')
+  const statusFlow = service.slice(service.indexOf('export async function getContactsGoogleStatus'), service.indexOf('function googlePersonUrl'))
+  for (const table of ['google_contacts_accounts', 'google_contact_mappings', 'google_contact_sync_states', 'google_contact_sync_queue', 'google_contact_conflicts', 'google_contact_sync_runs']) {
+    assert.match(migration, new RegExp(`grant select\\([\\s\\S]*?\\)\\s+on public\\.${table} to authenticated`, 'i'))
+  }
+  assert.match(migration, /google_contact_accounts_owner[\s\S]*?connected_by=auth\.uid\(\)/)
+  assert.match(migration, /google_contact_mappings_owner[\s\S]*?connected_by=auth\.uid\(\)/)
+  assert.match(migration, /google_contact_queue_owner[\s\S]*?created_by=auth\.uid\(\)/)
+  assert.match(migration, /google_contact_sync_runs_owner[\s\S]*?actor_id=auth\.uid\(\)/)
+  assert.match(statusFlow, /\.eq\('company_id', tenant\.companyId\)/)
+  assert.match(statusFlow, /\.eq\('connected_by', tenant\.userId\)/)
+  assert.match(statusFlow, /\.eq\('google_account_id', account\.id\)/)
+  assert.doesNotMatch(statusFlow, /createContactsServiceClient|\.select\('\*'\)/)
+})
+
 test('disabled flag exits before private storage; failed status is never labeled disabled', async () => {
   const service = await read('../lib/contacts/google-integration.server.ts')
   const statusFlow = service.slice(service.indexOf('export async function getContactsGoogleStatus'), service.indexOf('function googlePersonUrl'))
-  assert.ok(statusFlow.indexOf('if (!activationReady) return') < statusFlow.indexOf('getContactsGoogleContext('))
+  assert.ok(statusFlow.indexOf('if (!activationReady) return') < statusFlow.indexOf("session.from('google_contacts_accounts')"))
   assert.equal(googleIntegrationState({ status: { connected: false, activationReady: false, configurationReady: true } }), 'disabled')
   assert.equal(googleIntegrationState({ status: { connected: false, activationReady: true, configurationReady: false } }), 'oauth_incomplete')
   assert.equal(googleIntegrationState({ status: { connected: false, activationReady: true, configurationReady: true } }), 'awaiting_authorization')

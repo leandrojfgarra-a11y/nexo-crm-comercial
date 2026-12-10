@@ -199,3 +199,13 @@ As etapas abaixo estão registradas como pendências futuras. Nenhuma delas foi 
 - Baseline pré/pós idêntico: 3 empresas, 854 clientes, 61 leads, 26 produtos, 4 oportunidades, 2 propostas, zero contatos/canais/vínculos/favoritos e zero contas/histórico/filas Google; 14 categorias; gate comercial false. Manifestos de policies e grants preservados. Owner da RPC `postgres`, SECURITY DEFINER, search_path fixo, execução autenticada e histórico visível para verificação completa. Flag de runtime não consultada; Google e variáveis externas não alterados.
 - Backup e registro ficam em `D:\BACKUP-NEXO-CRM\Etapa10.09S.5C.4G\run_20261209_020538_488Z`. Evidência: `ETAPA_10_09S_5C_4G_APLICACAO_RPC_CONTATOS.md` e registro `application-record.txt`. Nenhum rollback foi feito.
 - **GO para publicação consolidada da aplicação**, após validação seletiva S.5C.4H. Nenhum commit, push ou deploy foi feito nesta etapa de aplicação de banco.
+
+### Etapa 10.09S.5C.5G — aplicação dos privilégios Google Contatos (10/12/2026)
+
+- Aplicação manual confirmada pelo registro do executor no projeto `qyqzkqgmutoajoxdxzlw`, PostgreSQL 17.11, TLS verify-full. Migration `202612090001_contacts_google_service_role_grants.sql`, SHA-256 `93519FE196D3DF5B55A470237275B393EA308F471E3773ADB7A649ED50B67F6F`; precheck PASS, backup PASS (893606 bytes; SHA-256 `5742EBD431A237A6DFA14DE93FE5B90A1E4E208D1610FD7B9A6EA818CD983A27`; pg_restore valid), COMMIT e postcheck PASS. **Não reaplicada** nesta etapa.
+- O postcheck preservou owners, RLS/policies e grants das RPCs; aplicou apenas ACLs previstas às relações Google/CRM necessárias. Sem OAuth ou sync. A identidade efetiva da chave Vercel ainda requer validação runtime controlada. Relatório: `ETAPA_10_09S_5C_5G_APLICACAO_PRIVILEGIOS_GOOGLE_CONTATOS.md`.
+
+### Etapa 10.09S.5C.5H — publicação consolidada Google Contatos (10/12/2026)
+
+- Publicação seletiva da leitura autenticada de status S.5C.5D, regressões e artefatos/migration S.5C.5F já aplicada; a instrumentação sanitizada S.5C.5B permanece até confirmação de produção. Nenhuma alteração de runtime fora de Contatos, nem alteração Supabase/Google/Vercel.
+- Validação e publicação seletiva serão registradas após confirmar snapshot, commit, deployment Production READY, alias oficial e rotas HTTP. A consulta autenticada pelo usuário e a confirmação do cliente privilegiado permanecem pendentes; não declarar Google Contatos plenamente homologado antes da S.5C.6.
