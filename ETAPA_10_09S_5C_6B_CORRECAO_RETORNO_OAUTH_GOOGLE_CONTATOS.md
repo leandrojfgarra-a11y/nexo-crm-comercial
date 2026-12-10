@@ -35,7 +35,7 @@ Os eventos usam o prefixo `contacts.google-oauth.callback` e contêm somente `co
 
 ## Publicação
 
-Commit seletivo, push, deployment Production, SHA e alias oficial: pendentes de validação/publicação nesta etapa.
+Publicação do código concluída: commit `da20b0369b027ffbf6ff968c0af908172631f264` em `master`, push normal para `origin/master`. Deployment `dpl_DivNWRrEroymJazuBta1T47Qt5Nw` Production `READY`, associado ao mesmo SHA/ref `master`; alias oficial `https://nexo-crm-comercial.vercel.app` (também `https://nexo-crm-comercial-gestao-facil.vercel.app`).
 
 ## Próxima homologação
 
