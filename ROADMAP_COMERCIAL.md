@@ -212,3 +212,10 @@ As etapas abaixo estão registradas como pendências futuras. Nenhuma delas foi 
 - Commit `36c44162e0373f4f9859c1c63a685fc4d13520bd` publicado em `master`. Deployment `dpl_84Ze96Yw7e383rYQ2BnfxF6sw19W` Production READY, associado ao mesmo SHA/branch, alias oficial `https://nexo-crm-comercial.vercel.app`. Sem sessão: `/login` 200; `/contatos` e `/api/contatos/google/status` 307.
 - A aplicação S.5C.5G foi confirmada pelo registro; migration SHA-256 `93519FE196D3DF5B55A470237275B393EA308F471E3773ADB7A649ED50B67F6F`, sem reaplicação. Aguarda-se consulta autenticada do usuário e confirmação operacional do cliente privilegiado. Não declarar integração plenamente homologada antes da S.5C.6.
 - Relatórios: `ETAPA_10_09S_5C_5G_APLICACAO_PRIVILEGIOS_GOOGLE_CONTATOS.md` e `ETAPA_10_09S_5C_5H_PUBLICACAO_GOOGLE_CONTATOS.md`.
+
+### Etapa 10.09S.5C.6B - correção do retorno OAuth e diagnóstico Google Contatos (10/12/2026)
+
+- O retorno OAuth agora mapeia códigos permitidos para mensagens em português, atualiza o status e só confirma sucesso após encontrar conta ativa conectada pelos filtros autenticados. Parâmetros de resultado processados são removidos sem apagar outros parâmetros legítimos.
+- Callback instrumentado por etapas com correlation ID e logs allow-list sanitizados. Cliente privilegiado independente da sessão; probe somente leitura; persistência validada também pela visibilidade autenticada. Sem alteração de grants/RLS/credenciais. Causa histórica continua a confirmar na próxima tentativa porque os runtime logs anteriores expiraram.
+- Testes focados 66/66, TypeScript e ESLint direcionado aprovados; suite/snapshot e build registrados no relatório da etapa. Publicação seletiva sujeita aos checks finais. Aguardar uma tentativa OAuth do usuário e consultar os runtime logs imediatamente; Google Contatos permanece não homologado.
+- Relatório: `ETAPA_10_09S_5C_6B_CORRECAO_RETORNO_OAUTH_GOOGLE_CONTATOS.md`.

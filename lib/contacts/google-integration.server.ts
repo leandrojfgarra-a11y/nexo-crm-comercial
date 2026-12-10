@@ -10,6 +10,7 @@ import { createGmailTokenCoordinator } from '@/lib/gmail/token-coordinator.mjs'
 import { decryptGmailToken, encryptGmailToken } from '@/lib/gmail/server'
 import { CONTACTS_GOOGLE_SCOPES, DEFAULT_GOOGLE_CATEGORY, GOOGLE_CONTACTS_SCOPES, GOOGLE_PERSON_FIELDS, buildGoogleContactPayload, classifyContactsApiStatus, collectGooglePeoplePages, hasContactsGooglePermissions, normalizeContactsGoogleIdentity, normalizeContactsGoogleScopes, normalizeGooglePerson, normalizeGoogleContactEmail, normalizeGoogleContactPhone, projectManagedContact, reconcileManagedContact, retryDelayMs, resolveAmbiguousCreateRetry, mergeGoogleUserDefined } from './google-people.mjs'
 import { createContactsGoogleStatusDiagnostics } from './google-status-diagnostics.mjs'
+import { runContactsGoogleOAuthCallback } from './google-oauth-callback.mjs'
 
 const STATE_COOKIE = 'nexo_contacts_google_oauth_state'
 const STATE_BINDING = 'independent-contacts-v1'
@@ -27,6 +28,14 @@ export class ContactsGoogleError extends Error {
 
 function requireWriteSuccess(result: { error?: { code?: string } | null }, code: string) {
   if (result.error) throw new ContactsGoogleError(code, 503)
+}
+
+function contactsOAuthStorageErrorCode(error: { code?: string }) {
+  const code = error.code?.toUpperCase() ?? ''
+  if (code === '42501') return 'contacts_permission_denied'
+  if (['PGRST301', 'PGRST302', '28000', '28P01'].includes(code)) return 'contacts_server_storage_unavailable'
+  if (['42P01', 'PGRST205', 'PGRST204'].includes(code)) return 'migration-required'
+  return 'contacts_storage_unavailable'
 }
 
 export function getContactsGoogleConfig() {
@@ -206,74 +215,100 @@ function readStateCookie(cookieHeader: string | null) {
 }
 
 export async function handleContactsGoogleOAuthCallback(request: Request) {
-  const requestUrl = new URL(request.url)
-  if (!contactsSyncEnabled()) return Response.redirect(callbackRedirect(request.url, 'contacts-sync-disabled'))
   const config = getContactsGoogleConfig()
-  const params = requestUrl.searchParams
-  const code = params.get('code')
-  const state = params.get('state') ?? ''
-  if (params.get('error')) return Response.redirect(callbackRedirect(request.url, params.get('error') === 'access_denied' ? 'authorization-cancelled' : 'authorization-failed'))
-  if (!code || !config.configured || config.redirectUri !== `${requestUrl.origin}/api/contatos/google/callback`) return Response.redirect(callbackRedirect(request.url, 'oauth-configuration-required'))
-  try {
-    const context = await getContactsGoogleContext()
-    const cookie = readStateCookie(request.headers.get('cookie'))
-    if (!verifyPeopleOAuthState({ cookie, state, secret: config.clientSecret!, userId: context.tenant.userId, companyId: context.tenant.companyId, connectionId: STATE_BINDING })) {
-      const denied = NextResponse.redirect(callbackRedirect(request.url, 'state-error'))
-      denied.cookies.delete(STATE_COOKIE)
-      return denied
-    }
-    const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ code, client_id: config.clientId!, client_secret: config.clientSecret!, redirect_uri: config.redirectUri!, grant_type: 'authorization_code' }),
-    })
-    const tokens = await tokenResponse.json().catch(() => ({})) as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error?: string }
-    if (!tokenResponse.ok || !tokens.access_token) return Response.redirect(callbackRedirect(request.url, tokens.error === 'access_denied' ? 'authorization-cancelled' : 'authorization-failed'))
-    const profileResponse = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${tokens.access_token}` }, cache: 'no-store' })
-    const profile = await profileResponse.json().catch(() => ({})) as { sub?: string; email?: string; email_verified?: boolean }
-    const identity = normalizeContactsGoogleIdentity(profile)
-    if (!profileResponse.ok || !identity) return Response.redirect(callbackRedirect(request.url, 'identity-verification-failed'))
-    const { sub: subject, email: normalizedEmail } = identity
-    let granted = normalizeContactsGoogleScopes(tokens.scope).filter(scope => CONTACTS_GOOGLE_SCOPES.includes(scope as any))
-    if (!tokens.scope) {
-      const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(tokens.access_token)}`, { cache: 'no-store' }).then(r => r.json()).catch(() => ({})) as { scope?: string }
-      granted = normalizeContactsGoogleScopes(info.scope).filter(scope => CONTACTS_GOOGLE_SCOPES.includes(scope as any))
-    }
-    if (!hasContactsGooglePermissions(granted)) return Response.redirect(callbackRedirect(request.url, 'contacts-permission-denied'))
-    const prior = await context.service.from('google_contacts_accounts').select('id,refresh_token_encrypted')
-      .eq('company_id', context.tenant.companyId).eq('connected_by', context.tenant.userId).eq('google_subject', subject).maybeSingle()
-    if (prior.error) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
-    const refreshToken = tokens.refresh_token ? encryptGmailToken(tokens.refresh_token) : prior.data?.refresh_token_encrypted
-    if (!refreshToken) return Response.redirect(callbackRedirect(request.url, 'offline-consent-required'))
-    await context.service.from('google_contacts_accounts').update({ is_active: false, updated_at: new Date().toISOString() })
-      .eq('company_id', context.tenant.companyId).eq('connected_by', context.tenant.userId)
-    const accountRow = {
-      company_id: context.tenant.companyId, connected_by: context.tenant.userId,
-      google_subject: subject, google_email: normalizedEmail,
-      status: 'connected',
-      is_active: true, granted_scopes: granted,
-      access_token_encrypted: encryptGmailToken(tokens.access_token), refresh_token_encrypted: refreshToken,
-      access_token_expires_at: new Date(Date.now() + Math.max(60, tokens.expires_in ?? 3600) * 1000).toISOString(),
-      authorized_at: new Date().toISOString(), updated_at: new Date().toISOString(),
-    }
-    const { data: saved, error } = await context.service.from('google_contacts_accounts')
-      .upsert(accountRow, { onConflict: 'company_id,connected_by,google_subject' }).select('id').single()
-    if (error || !saved) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
-    const stateRows = (['contacts', 'other_contacts'] as const).map(source => ({
-      company_id: context.tenant.companyId, google_account_id: saved.id, source,
-      status: source === 'contacts' ? granted.includes(GOOGLE_CONTACTS_SCOPES.contacts) ? 'pending' : 'error' : granted.includes(GOOGLE_CONTACTS_SCOPES.otherContacts) ? 'pending' : 'error',
-      sync_token_encrypted: null, active_snapshot_id: null, lease_id: null, lease_expires_at: null, updated_at: new Date().toISOString(),
-    }))
-    const { error: statesError } = await context.service.from('google_contact_sync_states').upsert(stateRows, { onConflict: 'google_account_id,source' })
-    if (statesError) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
-    const response = NextResponse.redirect(callbackRedirect(request.url, 'connected'))
-    response.cookies.delete(STATE_COOKIE)
-    return response
-  } catch (error) {
-    const code = error instanceof ContactsGoogleError ? error.code : 'authorization-failed'
-    const response = NextResponse.redirect(callbackRedirect(request.url, code))
-    response.cookies.delete(STATE_COOKIE)
-    return response
-  }
+  return runContactsGoogleOAuthCallback(request, {
+    stateCookieName: STATE_COOKIE,
+    isEnabled: contactsSyncEnabled,
+    getConfig: () => config,
+    createSession: () => createClient(),
+    resolveTenant: (session: Awaited<ReturnType<typeof createClient>>) => resolveTenantContext(session),
+    createServiceClient: () => createContactsServiceClient(),
+    classifyStorageError: contactsOAuthStorageErrorCode,
+    checkPrivilegedAccess: async (service: ReturnType<typeof createContactsServiceClient>) => {
+      const { error } = await service.from('google_contacts_accounts').select('id').limit(0)
+      if (error) {
+        const publicCode = contactsOAuthStorageErrorCode(error)
+        throw Object.assign(new Error('Google Contacts privileged access check failed'), error, { publicCode })
+      }
+    },
+    readStateCookie,
+    verifyState: ({ cookie, state, userId, companyId, secret }: { cookie: string; state: string; userId: string; companyId: string; secret: string }) =>
+      verifyPeopleOAuthState({ cookie, state, secret, userId, companyId, connectionId: STATE_BINDING }),
+    exchangeCode: async ({ code, config: oauthConfig }: { code: string; config: ReturnType<typeof getContactsGoogleConfig> }) => {
+      const response = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ code, client_id: oauthConfig.clientId!, client_secret: oauthConfig.clientSecret!, redirect_uri: oauthConfig.redirectUri!, grant_type: 'authorization_code' }),
+      })
+      const tokens = await response.json().catch(() => ({})) as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string }
+      if (!response.ok || !tokens.access_token) throw Object.assign(new Error('Google token exchange failed'), { status: response.status, publicCode: 'authorization-failed' })
+      return { ok: response.ok, status: response.status, tokens }
+    },
+    getGrantedScopes: async (tokens: { scope?: string; access_token: string }) => {
+      let scopes = normalizeContactsGoogleScopes(tokens.scope).filter(scope => CONTACTS_GOOGLE_SCOPES.includes(scope as any))
+      if (!tokens.scope) {
+        const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(tokens.access_token)}`, { cache: 'no-store' })
+          .then(response => response.json()).catch(() => ({})) as { scope?: string }
+        scopes = normalizeContactsGoogleScopes(info.scope).filter(scope => CONTACTS_GOOGLE_SCOPES.includes(scope as any))
+      }
+      return scopes
+    },
+    hasRequiredScopes: hasContactsGooglePermissions,
+    fetchIdentity: async (accessToken: string) => {
+      const response = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store',
+      })
+      const profile = await response.json().catch(() => ({})) as { sub?: string; email?: string; email_verified?: boolean }
+      return { ok: response.ok, status: response.status, profile }
+    },
+    normalizeIdentity: normalizeContactsGoogleIdentity,
+    encryptToken: encryptGmailToken,
+    findExisting: ({ service, tenant, subject }: { service: ReturnType<typeof createContactsServiceClient>; tenant: Awaited<ReturnType<typeof resolveTenantContext>>; subject: string }) =>
+      service.from('google_contacts_accounts').select('id,refresh_token_encrypted')
+        .eq('company_id', tenant.companyId).eq('connected_by', tenant.userId).eq('google_subject', subject).maybeSingle(),
+    deactivatePrior: async ({ service, tenant }: { service: ReturnType<typeof createContactsServiceClient>; tenant: Awaited<ReturnType<typeof resolveTenantContext>> }) => {
+      const { error } = await service.from('google_contacts_accounts').update({ is_active: false, updated_at: new Date().toISOString() })
+        .eq('company_id', tenant.companyId).eq('connected_by', tenant.userId)
+      if (error) throw error
+    },
+    saveAccount: async ({ service, tenant, identity, granted, accessTokenEncrypted, refreshTokenEncrypted, expiresAt }: {
+      service: ReturnType<typeof createContactsServiceClient>; tenant: Awaited<ReturnType<typeof resolveTenantContext>>;
+      identity: { sub: string; email: string }; granted: string[]; accessTokenEncrypted: string; refreshTokenEncrypted: string; expiresAt: number
+    }) => {
+      const { data, error } = await service.from('google_contacts_accounts').upsert({
+        company_id: tenant.companyId, connected_by: tenant.userId,
+        google_subject: identity.sub, google_email: identity.email,
+        status: 'connected', is_active: true, granted_scopes: granted,
+        access_token_encrypted: accessTokenEncrypted, refresh_token_encrypted: refreshTokenEncrypted,
+        access_token_expires_at: new Date(expiresAt).toISOString(),
+        authorized_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+      }, { onConflict: 'company_id,connected_by,google_subject' }).select('id').single()
+      if (error) throw error
+      return data
+    },
+    confirmStatusVisibility: async ({ session, tenant, accountId }: {
+      session: Awaited<ReturnType<typeof createClient>>; tenant: Awaited<ReturnType<typeof resolveTenantContext>>; accountId: string
+    }) => {
+      const { data, error } = await session.from('google_contacts_accounts')
+        .select('id,status,is_active')
+        .eq('id', accountId).eq('company_id', tenant.companyId).eq('connected_by', tenant.userId).eq('is_active', true)
+        .maybeSingle()
+      if (error) throw Object.assign(new Error('Authenticated status visibility check failed'), error, {
+        publicCode: contactsOAuthStorageErrorCode(error),
+      })
+      return data
+    },
+    saveSyncStates: async ({ service, tenant, accountId, granted }: {
+      service: ReturnType<typeof createContactsServiceClient>; tenant: Awaited<ReturnType<typeof resolveTenantContext>>; accountId: string; granted: string[]
+    }) => {
+      const stateRows = (['contacts', 'other_contacts'] as const).map(source => ({
+        company_id: tenant.companyId, google_account_id: accountId, source,
+        status: source === 'contacts' ? granted.includes(GOOGLE_CONTACTS_SCOPES.contacts) ? 'pending' : 'error' : granted.includes(GOOGLE_CONTACTS_SCOPES.otherContacts) ? 'pending' : 'error',
+        sync_token_encrypted: null, active_snapshot_id: null, lease_id: null, lease_expires_at: null, updated_at: new Date().toISOString(),
+      }))
+      const { error } = await service.from('google_contact_sync_states').upsert(stateRows, { onConflict: 'google_account_id,source' })
+      if (error) throw error
+    },
+  })
 }
 
 export async function getContactsGoogleStatus(options: {

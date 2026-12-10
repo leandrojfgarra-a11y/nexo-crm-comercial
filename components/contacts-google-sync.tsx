@@ -1,8 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import styles from './contacts-workspace.module.css'
 import { canConnectGoogle, contactsErrorMessage, googleIntegrationState } from '@/lib/contacts/diagnostics.mjs'
+import { removeProcessedGoogleOAuthReturn } from '@/lib/contacts/google-oauth-return.mjs'
 
 type Status = {
   connected: boolean; configurationReady: boolean; migrationReady: boolean; activationReady: boolean
@@ -15,6 +16,7 @@ type Status = {
 }
 type Preview = { source: 'contacts' | 'other_contacts'; total: number; alreadyLinked: number; possibleDuplicates: number; preview: Array<{ name: string; organization?: string; emails: string[]; phones: string[]; possibleDuplicate: boolean }> }
 type Review = { conflict: { id: string; changedFields: string[] }; local: Record<string, string | string[]>; remote: Record<string, string | string[]> | null }
+type ProcessedOAuthReturn = { url: URL; processed: true; result: string; correlationId: string | null; message: string | null }
 
 async function jsonRequest(url: string, init?: RequestInit) {
   let response: Response
@@ -44,17 +46,43 @@ export function ContactsGoogleSync({ moduleReady }: { moduleReady: boolean }) {
   const [review, setReview] = useState<Review | null>(null)
   const [reviewValues, setReviewValues] = useState<Record<string, string>>({})
   const [includeOther, setIncludeOther] = useState(false)
+  const pendingOAuthReturn = useRef<ReturnType<typeof removeProcessedGoogleOAuthReturn> | null>(null)
 
-  const refresh = useCallback(async () => {
-    if (!moduleReady) { setStatus(null); setStatusFailed(false); setStatusLoading(false); return }
+  const refresh = useCallback(async (): Promise<Status | null> => {
+    if (!moduleReady) { setStatus(null); setStatusFailed(false); setStatusLoading(false); return null }
     setStatusLoading(true)
-    try { setStatus(await jsonRequest('/api/contatos/google/status')); setStatusFailed(false) }
-    catch (error) { setStatus(null); setStatusFailed(true); setNotice(messageFor(error instanceof Error ? error.message : '')) }
+    try {
+      const nextStatus = await jsonRequest('/api/contatos/google/status') as Status
+      setStatus(nextStatus); setStatusFailed(false)
+      return nextStatus
+    }
+    catch (error) { setStatus(null); setStatusFailed(true); setNotice(messageFor(error instanceof Error ? error.message : '')); return null }
     finally { setStatusLoading(false) }
   }, [moduleReady])
   useEffect(() => {
-    const timer = window.setTimeout(() => { void refresh() }, 0)
-    return () => window.clearTimeout(timer)
+    const fromUrl = pendingOAuthReturn.current ?? removeProcessedGoogleOAuthReturn(window.location.href)
+    const processed = fromUrl.processed ? fromUrl as ProcessedOAuthReturn : null
+    if (processed && !pendingOAuthReturn.current) {
+      pendingOAuthReturn.current = processed
+      const nextUrl = `${processed.url.pathname}${processed.url.search}${processed.url.hash}`
+      window.history.replaceState(window.history.state, '', nextUrl)
+    }
+    let cancelled = false
+    void (async () => {
+      const latestStatus = await refresh()
+      if (cancelled || !processed) return
+      if (processed.result === 'connected') {
+        const accountConfirmed = Boolean(latestStatus?.connected && latestStatus.account && ['connected', 'partial'].includes(latestStatus.account.status))
+        setNotice(accountConfirmed
+          ? 'Conexão com Google Contatos realizada e confirmada.'
+          : 'O callback informou sucesso, mas o status não confirmou uma conta conectada. A conexão não será apresentada como concluída.')
+      } else {
+        setNotice(processed.message ?? 'Ocorreu um erro inesperado ao concluir a conexão Google.')
+      }
+      if (processed.correlationId) setNotice(current => `${current} Referência de diagnóstico: ${processed.correlationId}.`)
+      pendingOAuthReturn.current = null
+    })()
+    return () => { cancelled = true }
   }, [refresh])
 
   async function run(action: () => Promise<unknown>, success: string) {
