@@ -207,5 +207,8 @@ As etapas abaixo estão registradas como pendências futuras. Nenhuma delas foi 
 
 ### Etapa 10.09S.5C.5H — publicação consolidada Google Contatos (10/12/2026)
 
-- Publicação seletiva da leitura autenticada de status S.5C.5D, regressões e artefatos/migration S.5C.5F já aplicada; a instrumentação sanitizada S.5C.5B permanece até confirmação de produção. Nenhuma alteração de runtime fora de Contatos, nem alteração Supabase/Google/Vercel.
-- Validação e publicação seletiva serão registradas após confirmar snapshot, commit, deployment Production READY, alias oficial e rotas HTTP. A consulta autenticada pelo usuário e a confirmação do cliente privilegiado permanecem pendentes; não declarar Google Contatos plenamente homologado antes da S.5C.6.
+- Publicação seletiva concluída: leitura autenticada de status S.5C.5D, testes correspondentes, migration/artefatos de S.5C.5F já aplicada, relatórios S.5C.5D/5F/5G/5H e somente estas entradas do roadmap. A instrumentação sanitizada S.5C.5B continua preservada.
+- Snapshot exato: 364/369 testes passaram; cinco falhas decorreram de auxiliares históricos/metadata Git ausentes. Validação complementar, com cópias temporárias fora do índice: 373/373. TypeScript, build Next/Turbopack com valores públicos fictícios, ESLint direcionado (regra legacy `no-explicit-any` desativada) e `git diff --cached --check` aprovados.
+- Commit `36c44162e0373f4f9859c1c63a685fc4d13520bd` publicado em `master`. Deployment `dpl_84Ze96Yw7e383rYQ2BnfxF6sw19W` Production READY, associado ao mesmo SHA/branch, alias oficial `https://nexo-crm-comercial.vercel.app`. Sem sessão: `/login` 200; `/contatos` e `/api/contatos/google/status` 307.
+- A aplicação S.5C.5G foi confirmada pelo registro; migration SHA-256 `93519FE196D3DF5B55A470237275B393EA308F471E3773ADB7A649ED50B67F6F`, sem reaplicação. Aguarda-se consulta autenticada do usuário e confirmação operacional do cliente privilegiado. Não declarar integração plenamente homologada antes da S.5C.6.
+- Relatórios: `ETAPA_10_09S_5C_5G_APLICACAO_PRIVILEGIOS_GOOGLE_CONTATOS.md` e `ETAPA_10_09S_5C_5H_PUBLICACAO_GOOGLE_CONTATOS.md`.
