@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import styles from './contacts-workspace.module.css'
 import { canConnectGoogle, contactsErrorMessage, googleIntegrationState } from '@/lib/contacts/diagnostics.mjs'
 import { removeProcessedGoogleOAuthReturn } from '@/lib/contacts/google-oauth-return.mjs'
+import { ContactsGoogleImportManager } from '@/components/contacts-google-import-manager'
 
 type Status = {
   connected: boolean; configurationReady: boolean; migrationReady: boolean; activationReady: boolean
@@ -14,7 +15,6 @@ type Status = {
   history?: Array<{ id: string; source: string; operation: string; status: string; created_count: number; updated_count: number; error_code?: string | null; started_at: string }>
   conflicts?: Array<{ id: string; contact_id: string; changed_fields: string[]; created_at: string }>
 }
-type Preview = { source: 'contacts' | 'other_contacts'; total: number; alreadyLinked: number; possibleDuplicates: number; preview: Array<{ name: string; organization?: string; emails: string[]; phones: string[]; possibleDuplicate: boolean }> }
 type Review = { conflict: { id: string; changedFields: string[] }; local: Record<string, string | string[]>; remote: Record<string, string | string[]> | null }
 type ProcessedOAuthReturn = { url: URL; processed: true; result: string; correlationId: string | null; message: string | null }
 
@@ -42,10 +42,10 @@ export function ContactsGoogleSync({ moduleReady }: { moduleReady: boolean }) {
   const [statusLoading, setStatusLoading] = useState(moduleReady)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
-  const [preview, setPreview] = useState<Preview | null>(null)
+  const [noticeTone, setNoticeTone] = useState<'success' | 'info' | 'error'>('info')
+  const [importActive, setImportActive] = useState(false)
   const [review, setReview] = useState<Review | null>(null)
   const [reviewValues, setReviewValues] = useState<Record<string, string>>({})
-  const [includeOther, setIncludeOther] = useState(false)
   const pendingOAuthReturn = useRef<ReturnType<typeof removeProcessedGoogleOAuthReturn> | null>(null)
 
   const refresh = useCallback(async (): Promise<Status | null> => {
@@ -76,8 +76,10 @@ export function ContactsGoogleSync({ moduleReady }: { moduleReady: boolean }) {
         setNotice(accountConfirmed
           ? 'Conexão com Google Contatos realizada e confirmada.'
           : 'O callback informou sucesso, mas o status não confirmou uma conta conectada. A conexão não será apresentada como concluída.')
+        setNoticeTone(accountConfirmed ? 'success' : 'error')
       } else {
         setNotice(processed.message ?? 'Ocorreu um erro inesperado ao concluir a conexão Google.')
+        setNoticeTone('error')
       }
       if (processed.correlationId) setNotice(current => `${current} Referência de diagnóstico: ${processed.correlationId}.`)
       pendingOAuthReturn.current = null
@@ -87,21 +89,9 @@ export function ContactsGoogleSync({ moduleReady }: { moduleReady: boolean }) {
 
   async function run(action: () => Promise<unknown>, success: string) {
     setBusy(true); setNotice('')
-    try { await action(); setNotice(success); await refresh() }
-    catch (error) { setNotice(messageFor(error instanceof Error ? error.message : '')) }
+    try { await action(); setNotice(success); setNoticeTone('success'); await refresh() }
+    catch (error) { setNotice(messageFor(error instanceof Error ? error.message : '')); setNoticeTone('error') }
     finally { setBusy(false) }
-  }
-  async function showPreview(source: 'contacts' | 'other_contacts') {
-    setBusy(true); setNotice('')
-    try { setPreview(await jsonRequest('/api/contatos/google/import/preview', { method: 'POST', body: JSON.stringify({ source }) })) }
-    catch (error) { setNotice(messageFor(error instanceof Error ? error.message : '')) }
-    finally { setBusy(false) }
-  }
-  async function confirmImport() {
-    if (!preview || !window.confirm(`Importar até ${preview.total.toLocaleString('pt-BR')} registros de ${preview.source === 'contacts' ? 'Contatos Google' : 'Outros contatos'} para sua agenda privada? Nada será transformado em cliente ou lead.`)) return
-    const sources: string[] = [preview.source]
-    setPreview(null)
-    await run(() => jsonRequest('/api/contatos/google/import/confirm', { method: 'POST', body: JSON.stringify({ sources, confirmed: true }) }), 'Importação concluída. Confira os resultados e eventuais conflitos.')
   }
   async function resolve(id: string, resolution: 'keep_crm' | 'keep_google' | 'keep_separate') {
     await run(() => jsonRequest(`/api/contatos/google/conflicts/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ resolution }) }), 'Conflito resolvido.')
@@ -160,8 +150,7 @@ export function ContactsGoogleSync({ moduleReady }: { moduleReady: boolean }) {
     <div className={styles.googleHeader}><div><strong>Google Contatos</strong><span>{status?.connected ? `Conectado: ${status.account?.email ?? 'conta Google'}` : disabledSummary ? 'A agenda local está disponível.' : 'Integração independente da conexão Gmail'}</span></div>
       <div className={styles.googleActions}>
         {disabledSummary ? <span className={styles.googleStateTag}>Desabilitado</span> : statusUnavailable ? <span className={styles.googleStateTag} role="status">Status indisponível</span> : !status?.connected ? <a className={styles.googleConnect} href={canConnectGoogle(integrationState) && status?.migrationReady ? '/api/contatos/google/connect' : undefined} aria-disabled={!canConnectGoogle(integrationState) || !status?.migrationReady} title={connectTitle}>Conectar Google</a> : <>
-          <button type="button" disabled={busy || !moduleReady || !status.activationReady} title={!status.activationReady ? 'Sincronização desabilitada pela feature flag' : undefined} onClick={() => void run(() => jsonRequest('/api/contatos/google/sync', { method: 'POST', body: JSON.stringify({ sources: includeOther ? ['contacts', 'other_contacts'] : ['contacts'] }) }), 'Sincronização finalizada.')}>Sincronizar agora</button>
-          <label className={styles.includeOther}><input type="checkbox" checked={includeOther} onChange={event => setIncludeOther(event.target.checked)} /> Incluir Outros contatos (somente leitura)</label>
+          <button type="button" disabled={busy || importActive || !moduleReady || !status.activationReady} title={importActive ? 'Sincronização bloqueada enquanto uma importação está ativa' : !status.activationReady ? 'Sincronização desabilitada pela feature flag' : undefined} onClick={() => void run(() => jsonRequest('/api/contatos/google/sync', { method: 'POST', body: JSON.stringify({ sources: ['contacts'] }) }), 'Sincronização finalizada.')}>Sincronizar agora</button>
           <button type="button" disabled={busy} onClick={() => { if (window.confirm(`Desconectar ${status.account?.email}? Isso remove apenas a autorização e o mapeamento Google deste usuário. A conexão Gmail não será alterada.`)) void run(() => jsonRequest('/api/contatos/google/disconnect', { method: 'DELETE' }), 'Contatos Google desconectados; Gmail permanece conectado.') }}>Desconectar</button>
         </>}
       </div>
@@ -170,13 +159,12 @@ export function ContactsGoogleSync({ moduleReady }: { moduleReady: boolean }) {
     {status?.connected && <>
       <div className={styles.googleStats}><span>{status.counts?.imported ?? 0} mapeados</span><span>{status.counts?.synced ?? 0} sincronizados</span><span>{status.counts?.pending ?? 0} pendentes</span><span>{status.counts?.conflicts ?? 0} conflitos</span><span>{status.counts?.errors ?? 0} erros</span><span>Última sincronização: {latest ? new Date(latest).toLocaleString('pt-BR') : 'ainda não realizada'}</span></div>
       {!status.activationReady && <p className={styles.googleHint}>Integração Google desabilitada pela feature flag. A agenda local continua disponível.</p>}
-      <div className={styles.googleActions}><button type="button" disabled={busy || !moduleReady || !status.activationReady} onClick={() => void showPreview('contacts')}>Prévia e importar contatos</button><button type="button" disabled={busy || !moduleReady || !status.activationReady || !status.account?.scopes?.includes('https://www.googleapis.com/auth/contacts.other.readonly')} onClick={() => void showPreview('other_contacts')}>Prévia de Outros contatos</button></div>
+      <ContactsGoogleImportManager onActiveChange={setImportActive}/>
       {status.counts?.errors ? <button type="button" className={styles.reprocess} disabled={busy || !moduleReady || !status.activationReady} onClick={() => void run(() => jsonRequest('/api/contatos/google/queue/reprocess', { method: 'POST', body: '{}' }), 'Operações disponíveis foram recolocadas na fila.')}>Reprocessar operações com erro</button> : null}
       {!!status.conflicts?.length && <div className={styles.conflicts}><strong>Resolver conflitos</strong>{status.conflicts.map(conflict => <div key={conflict.id}><span>{conflict.changed_fields.join(', ')}</span><button disabled={busy} onClick={() => void resolve(conflict.id, 'keep_crm')}>Manter CRM</button><button disabled={busy} onClick={() => void resolve(conflict.id, 'keep_google')}>Manter Google</button><button disabled={busy} onClick={() => void startReview(conflict.id)}>Revisar e mesclar</button><button disabled={busy} onClick={() => void resolve(conflict.id, 'keep_separate')}>Separar</button></div>)}</div>}
       {status.history?.length ? <details className={styles.syncHistory}><summary>Histórico recente</summary>{status.history.map(run => <p key={run.id}>{new Date(run.started_at).toLocaleString('pt-BR')} · {run.source} · {run.operation} · {run.status}{run.error_code ? ` (${run.error_code})` : ''}</p>)}</details> : null}
     </>}
-    {busy && <span className={styles.googleBusy} role="status">Processando…</span>}{notice && <p className={styles.googleNotice} role="status">{notice}</p>}
-    {preview && <div className={styles.overlay} role="presentation"><section className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby="google-import-title"><header><div><p>Prévia de importação</p><h2 id="google-import-title">{preview.total.toLocaleString('pt-BR')} contatos encontrados</h2></div><button type="button" onClick={() => setPreview(null)} aria-label="Fechar">×</button></header><div className={styles.detailBody}><p>Já vinculados: {preview.alreadyLinked} · Possíveis duplicidades para revisão: {preview.possibleDuplicates}</p><p>Possíveis duplicidades não serão mescladas automaticamente. Registros serão privados e não criarão clientes ou leads.</p>{preview.preview.map((item, index) => <p key={`${item.name}-${index}`}><strong>{item.name}{item.possibleDuplicate ? ' · possível duplicidade' : ''}</strong>{[item.organization, ...item.emails, ...item.phones].filter(Boolean).join(' · ')}</p>)}</div><footer><button className="btn-base btn-secondary btn-sm" type="button" onClick={() => setPreview(null)}>Cancelar</button><button className="btn-base btn-primary btn-sm" type="button" onClick={() => void confirmImport()}>Confirmar importação</button></footer></section></div>}
+    {busy && <span className={styles.googleBusy} role="status">Processando…</span>}{notice && <p className={`${styles.googleNotice} ${noticeTone === 'success' ? styles.googleNoticeSuccess : noticeTone === 'error' ? styles.googleNoticeError : ''}`} role="status">{notice}</p>}
     {review && <div className={styles.overlay} role="presentation"><section className={styles.dialog} role="dialog" aria-modal="true" aria-labelledby="google-review-title"><header><div><p>Conflito · comparação revisada</p><h2 id="google-review-title">Escolha os dados finais</h2></div><button type="button" onClick={() => setReview(null)} aria-label="Fechar">×</button></header><div className={styles.reviewColumns}><section><strong>CRM</strong>{['display_name','organization_name','responsible_name','job_title','department','emails','phones'].map(field => <p key={field}><b>{field}</b><span>{Array.isArray(review.local[field]) ? (review.local[field] as string[]).join(', ') : review.local[field]}</span></p>)}</section><section><strong>Google</strong>{review.remote ? ['display_name','organization_name','responsible_name','job_title','department','emails','phones'].map(field => <p key={field}><b>{field}</b><span>{Array.isArray(review.remote?.[field]) ? (review.remote[field] as string[]).join(', ') : review.remote?.[field]}</span></p>) : <p>O registro Google não está disponível. Escolha separar ou manter os dados do CRM.</p>}</section></div>{review.remote && <div className={styles.reviewForm}>{['display_name','organization_name','responsible_name','job_title','department','emails','phones'].map(field => <label key={field}>{field}<input value={reviewValues[field] ?? ''} onChange={event => setReviewValues(current => ({ ...current, [field]: event.target.value }))} /></label>)}</div>}<footer><button className="btn-base btn-secondary btn-sm" type="button" onClick={() => setReview(null)}>Cancelar</button>{review.remote && <button className="btn-base btn-primary btn-sm" type="button" onClick={() => void saveReviewedMerge()}>Aplicar mesclagem revisada</button>}</footer></section></div>}
   </section>
 }

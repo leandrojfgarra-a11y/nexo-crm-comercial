@@ -140,19 +140,24 @@ export async function getContactsAccessToken(context: Awaited<ReturnType<typeof 
   return result.token
 }
 
-async function reserveSlot(context: Awaited<ReturnType<typeof getContactsGoogleContext>> & { account: NonNullable<Awaited<ReturnType<typeof getContactsGoogleContext>>['account']> }, bucket: 'read' | 'write') {
+async function reserveSlot(context: Awaited<ReturnType<typeof getContactsGoogleContext>> & { account: NonNullable<Awaited<ReturnType<typeof getContactsGoogleContext>>['account']> }, bucket: 'read' | 'write', maxWaitMs = 60_000) {
   const { data, error } = await context.session.rpc('reserve_google_contacts_request', { p_google_account_id: context.account.id, p_bucket: bucket })
   if (error) throw new ContactsGoogleError('rate_limit_reservation_failed', 503)
   const delay = Math.max(0, Math.min(60_000, Number(data) || 0))
+  if (delay > maxWaitMs) {
+    const error = new ContactsGoogleError('google_rate_deferred', 429) as ContactsGoogleError & { retryAfterMs?: number }
+    error.retryAfterMs = delay
+    throw error
+  }
   if (delay) await new Promise(resolve => setTimeout(resolve, delay))
 }
 
-export async function peopleRequest(context: Awaited<ReturnType<typeof getContactsGoogleContext>> & { account: NonNullable<Awaited<ReturnType<typeof getContactsGoogleContext>>['account']> }, url: URL, init: RequestInit = {}, bucket: 'read' | 'write' = 'read') {
-  await reserveSlot(context, bucket)
+export async function peopleRequest(context: Awaited<ReturnType<typeof getContactsGoogleContext>> & { account: NonNullable<Awaited<ReturnType<typeof getContactsGoogleContext>>['account']> }, url: URL, init: RequestInit = {}, bucket: 'read' | 'write' = 'read', options: { maxAttempts?: number; maxRateWaitMs?: number } = {}) {
+  await reserveSlot(context, bucket, options.maxRateWaitMs)
   const token = await getContactsAccessToken(context)
   const method = String(init.method ?? 'GET').toUpperCase()
   const safeToRetry = method === 'GET'
-  const attempts = safeToRetry ? 3 : 1
+  const attempts = safeToRetry ? Math.max(1, Math.min(3, options.maxAttempts ?? 3)) : 1
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     let response: Response
     try { response = await fetch(url, { ...init, cache: 'no-store', headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) } }) }
@@ -174,9 +179,11 @@ export async function peopleRequest(context: Awaited<ReturnType<typeof getContac
       await reserveSlot(context, bucket)
       continue
     }
-    const error = new ContactsGoogleError(code, response.status)
+    const error = new ContactsGoogleError(code, response.status) as ContactsGoogleError & { reason?: string; retryAfter?: string | null; retryAfterMs?: number | null }
     ;(error as ContactsGoogleError & { reason?: string; retryAfter?: string | null }).reason = reason
     ;(error as ContactsGoogleError & { reason?: string; retryAfter?: string | null }).retryAfter = response.headers.get('Retry-After')
+    const retryAfter = Number(response.headers.get('Retry-After'))
+    error.retryAfterMs = response.headers.get('Retry-After') ? Number.isFinite(retryAfter) ? Math.max(0, retryAfter * 1000) : null : null
     throw error
   }
   throw new ContactsGoogleError('google_request_failed', 502)
@@ -386,7 +393,7 @@ async function fetchAllSource(context: NonNullableContext, source: 'contacts' | 
     const url = new URL(source === 'contacts' ? `${API_ROOT}/people/me/connections` : `${API_ROOT}/otherContacts`)
     url.searchParams.set(source === 'contacts' ? 'personFields' : 'readMask', source === 'contacts' ? GOOGLE_PERSON_FIELDS : 'names,emailAddresses,phoneNumbers,metadata')
     url.searchParams.set('pageSize', '500')
-    if (source === 'other_contacts') url.searchParams.set('sources', 'READ_SOURCE_TYPE_CONTACT')
+    if (source === 'contacts') url.searchParams.set('sources', 'READ_SOURCE_TYPE_CONTACT')
     if (pageToken) url.searchParams.set('pageToken', pageToken)
     if (syncToken) url.searchParams.set('syncToken', syncToken)
     if (!syncToken) url.searchParams.set('requestSyncToken', 'true')
@@ -419,6 +426,7 @@ function methodsForPerson(person: ReturnType<typeof normalizeGooglePerson>) {
 }
 
 async function applyImportedPerson(context: NonNullableContext, source: 'contacts' | 'other_contacts', person: NonNullable<ReturnType<typeof normalizeGooglePerson>>) {
+  if (source !== 'contacts') throw new ContactsGoogleError('contacts_main_source_only', 400)
   const service = context.service
   const companyId = context.tenant.companyId
   const account = context.account
@@ -426,6 +434,9 @@ async function applyImportedPerson(context: NonNullableContext, source: 'contact
     .eq('company_id', companyId).eq('google_account_id', account.id).eq('source', source).eq('resource_name', person.resource_name).maybeSingle()
   if (mappingError) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
   if (mapping?.suppressed) return { status: 'suppressed' as const, created: false, updated: false }
+  if (!mapping && !person.phones.some(value => normalizeGoogleContactPhone(value).length >= 7 && normalizeGoogleContactPhone(value).length <= 15)) {
+    return { status: 'ignored_no_valid_phone' as const, created: false, updated: false }
+  }
   if (mapping) {
     const { error } = await service.from('google_contact_mappings').update({ last_seen_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq('id', mapping.id).eq('company_id', companyId)
     if (error) throw new ContactsGoogleError('contact_mapping_save_failed', 503)
@@ -478,11 +489,6 @@ async function applyImportedPerson(context: NonNullableContext, source: 'contact
     return { status: 'created' as const, created, updated }
   }
 
-  if (source === 'other_contacts') {
-    const { error } = await service.from('google_contact_mappings').update({ remote_etag: person.etag || null, remote_update_time: person.source_updated_at, last_seen_at: now, updated_at: now }).eq('id', mapping.id).eq('company_id', companyId)
-    if (error) throw new ContactsGoogleError('contact_mapping_save_failed', 503)
-    return { status: 'other_contact_refreshed' as const, created, updated }
-  }
   const { data: contact, error: contactError } = await service.from('crm_contacts').select('id,company_id,created_by,version,display_name,organization_name,responsible_name,job_title,department,notes,category_id,is_favorite,visibility,sync_preference,source,sync_status')
     .eq('id', contactId).eq('company_id', companyId).maybeSingle()
   if (contactError || !contact) throw new ContactsGoogleError('contact_lookup_failed', 503)
@@ -490,7 +496,8 @@ async function applyImportedPerson(context: NonNullableContext, source: 'contact
     .eq('contact_id', contactId).eq('company_id', companyId)
   if (methodsError) throw new ContactsGoogleError('contact_lookup_failed', 503)
   const localProjection = projectManagedContact({ ...contact, emails: existingMethods.filter(row => row.kind === 'email').map(row => row.value), phones: existingMethods.filter(row => row.kind === 'phone').map(row => row.value) })
-  const decision = reconcileManagedContact(mapping.base_snapshot ?? {}, localProjection, baseline)
+  const baselineForMerge = person.phones.length ? baseline : { ...baseline, phones: (mapping.base_snapshot as Record<string, unknown> | null)?.phones ?? localProjection.phones }
+  const decision = reconcileManagedContact(mapping.base_snapshot ?? {}, localProjection, baselineForMerge)
   if (decision.conflicts.length) {
     const { data: openConflict } = await service.from('google_contact_conflicts').select('id').eq('company_id', companyId).eq('google_account_id', account.id).eq('contact_id', contactId).eq('status', 'open').maybeSingle()
     if (!openConflict) await service.from('google_contact_conflicts').insert({ company_id: companyId, google_account_id: account.id, contact_id: contactId, changed_fields: decision.conflicts, local_version: contact.version, remote_etag: person.etag, status: 'open' })
@@ -533,7 +540,7 @@ async function applyImportedPerson(context: NonNullableContext, source: 'contact
   requireWriteSuccess(await service.from('crm_contacts').update({ sync_status: needsPush ? 'pending' : 'synced', version: nextVersion, updated_at: now }).eq('id', contactId).eq('company_id', companyId), 'contact_update_failed')
   requireWriteSuccess(await service.from('google_contact_mappings').update({
     remote_etag: person.etag || null, remote_update_time: person.source_updated_at,
-    base_snapshot: projectManagedContact(baseline), last_synced_local_version: needsPush ? mapping.last_synced_local_version : nextVersion,
+    base_snapshot: projectManagedContact(baselineForMerge), last_synced_local_version: needsPush ? mapping.last_synced_local_version : nextVersion,
     last_seen_at: now, updated_at: now,
   }).eq('id', mapping.id).eq('company_id', companyId), 'contact_mapping_save_failed')
   if (needsPush) await enqueueContactOperation(context, contactId, 'update', nextVersion)
@@ -549,6 +556,12 @@ async function enqueueContactOperation(context: NonNullableContext, contactId: s
 }
 
 async function runPull(context: NonNullableContext, source: 'contacts' | 'other_contacts') {
+  if (source !== 'contacts') throw new ContactsGoogleError('contacts_main_source_only', 400)
+  const { count: activeImports, error: importCheckError } = await context.service.from('google_contact_import_sessions')
+    .select('id', { count: 'exact', head: true }).eq('company_id', context.tenant.companyId)
+    .eq('google_account_id', context.account.id).in('status', ['queued', 'running', 'paused', 'awaiting_selection'])
+  if (importCheckError) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
+  if ((activeImports ?? 0) > 0) throw new ContactsGoogleError('contact_import_in_progress', 409)
   const scope = source === 'contacts' ? GOOGLE_CONTACTS_SCOPES.contacts : GOOGLE_CONTACTS_SCOPES.otherContacts
   if (!context.account.granted_scopes.includes(scope)) return { source, status: 'permission_required', created: 0, updated: 0, conflicts: 0 }
   const stateResult = await context.service.from('google_contact_sync_states').select('id,sync_token_encrypted,active_snapshot_id,status')
@@ -757,6 +770,30 @@ async function processQueueItem(context: NonNullableContext, item: any, leaseId:
 async function pushQueued(context: NonNullableContext) {
   if (!context.account.granted_scopes.includes(GOOGLE_CONTACTS_SCOPES.contacts)) return { processed: 0, failed: 0 }
   const leaseId = randomUUID()
+  const { data: syncState, error: stateError } = await context.service.from('google_contact_sync_states').select('id,sync_token_encrypted')
+    .eq('company_id', context.tenant.companyId).eq('google_account_id', context.account.id).eq('source', 'contacts').maybeSingle()
+  if (stateError || !syncState) throw new ContactsGoogleError('sync_state_unavailable', 503)
+  const now = new Date().toISOString()
+  const { data: lease, error: leaseError } = await context.service.from('google_contact_sync_states').update({
+    status: 'syncing', lease_id: leaseId, lease_expires_at: new Date(Date.now() + 5 * 60_000).toISOString(), updated_at: now,
+  }).eq('id', syncState.id).eq('company_id', context.tenant.companyId)
+    .or(`lease_id.is.null,lease_expires_at.lt.${now}`).select('id').maybeSingle()
+  if (leaseError || !lease) throw new ContactsGoogleError('sync_already_running', 409)
+  try {
+    const { count: activeImports, error: importError } = await context.service.from('google_contact_import_sessions')
+      .select('id', { count: 'exact', head: true }).eq('company_id', context.tenant.companyId)
+      .eq('google_account_id', context.account.id).in('status', ['queued', 'running', 'paused', 'awaiting_selection'])
+    if (importError) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
+    if ((activeImports ?? 0) > 0) throw new ContactsGoogleError('contact_import_in_progress', 409)
+    return await pushQueuedWithLease(context, leaseId)
+  } finally {
+    await context.service.from('google_contact_sync_states').update({
+      status: syncState.sync_token_encrypted ? 'ready' : 'pending', lease_id: null, lease_expires_at: null, updated_at: new Date().toISOString(),
+    }).eq('id', syncState.id).eq('company_id', context.tenant.companyId).eq('lease_id', leaseId)
+  }
+}
+
+async function pushQueuedWithLease(context: NonNullableContext, leaseId: string) {
   const { data: items, error } = await context.session.rpc('claim_google_contacts_sync_queue', { p_google_account_id: context.account.id, p_lease_id: leaseId, p_limit: 20 })
   if (error) throw new ContactsGoogleError('queue_claim_failed', 503)
   if (!items?.length) return { processed: 0, failed: 0 }
@@ -798,11 +835,17 @@ async function pushQueued(context: NonNullableContext) {
   return { processed: (items ?? []).length, failed }
 }
 
-export async function runGoogleContactsSync(sources: Array<'contacts' | 'other_contacts'> = ['contacts', 'other_contacts']) {
+export async function runGoogleContactsSync(sources: Array<'contacts' | 'other_contacts'> = ['contacts']) {
   requireContactsSyncEnabled()
+  if (!sources.length || sources.some(source => source !== 'contacts')) throw new ContactsGoogleError('contacts_main_source_only', 400)
   const context = await getContactsGoogleContext()
   if (!context.account) throw new ContactsGoogleError('google_contacts_not_connected', 409)
   if (context.account.status === 'reauthorization_required') throw new ContactsGoogleError('reauthorization_required', 401)
+  const { count: activeImports, error: importCheckError } = await context.service.from('google_contact_import_sessions')
+    .select('id', { count: 'exact', head: true }).eq('company_id', context.tenant.companyId)
+    .eq('google_account_id', context.account.id).in('status', ['queued', 'running', 'paused', 'awaiting_selection'])
+  if (importCheckError) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
+  if ((activeImports ?? 0) > 0) throw new ContactsGoogleError('contact_import_in_progress', 409)
   const writes = await pushQueued(context as NonNullableContext)
   const results = []
   for (const source of [...new Set(sources)]) results.push(await runPull(context as NonNullableContext, source))
@@ -823,50 +866,6 @@ export async function reprocessFailedGoogleContactOperations() {
     .or('error_code.is.null,error_code.not.in.(write_result_ambiguous,create_result_ambiguous_needs_review)').select('id')
   if (error) throw new ContactsGoogleError('queue_reprocess_failed', 503)
   return { requeued: (data?.length ?? 0) + (ambiguous?.length ?? 0), heldForReconciliation: ambiguous?.length ?? 0 }
-}
-
-export async function previewGoogleContactsImport(source: 'contacts' | 'other_contacts') {
-  requireContactsSyncEnabled()
-  const context = await getContactsGoogleContext()
-  if (!context.account) throw new ContactsGoogleError('google_contacts_not_connected', 409)
-  const requiredScope = source === 'contacts' ? GOOGLE_CONTACTS_SCOPES.contacts : GOOGLE_CONTACTS_SCOPES.otherContacts
-  if (!context.account.granted_scopes.includes(requiredScope)) throw new ContactsGoogleError('contacts_permission_missing', 403)
-  const sample: any[] = []
-  let total = 0
-  let alreadyLinked = 0
-  let suppressed = 0
-  let duplicateCandidates = 0
-  await fetchAllSource(context as NonNullableContext, source, null, async people => {
-    total += people.length
-    const resourceNames = people.map((person: any) => person.resource_name)
-    const mappingResult = resourceNames.length ? await context.service.from('google_contact_mappings').select('resource_name,contact_id,suppressed').eq('company_id', context.tenant.companyId).eq('google_account_id', context.account!.id).eq('source', source).in('resource_name', resourceNames) : { data: [], error: null }
-    if (mappingResult.error) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
-    const mappingByResource = new Map((mappingResult.data ?? []).map((row: any) => [row.resource_name, row]))
-    const identifiers = [...new Set(people.flatMap((person: any) => [...person.emails.map(normalizeGoogleContactEmail), ...person.phones.map(normalizeGoogleContactPhone)]).filter(Boolean))].slice(0, 1000)
-    const methodsResult = identifiers.length ? await context.service.from('crm_contact_methods').select('kind,normalized_value').eq('company_id', context.tenant.companyId).in('normalized_value', identifiers).limit(5000) : { data: [], error: null }
-    if (methodsResult.error) throw new ContactsGoogleError('contacts_storage_unavailable', 503)
-    const methodKeys = new Set((methodsResult.data ?? []).map((row: any) => `${row.kind}:${row.normalized_value}`))
-    for (const person of people) {
-      const mapped = mappingByResource.get(person.resource_name) as any
-      if (mapped?.contact_id) { alreadyLinked += 1; continue }
-      if (mapped?.suppressed) { suppressed += 1; continue }
-      const possibleDuplicate = person.emails.some((value: string) => methodKeys.has(`email:${normalizeGoogleContactEmail(value)}`)) || person.phones.some((value: string) => methodKeys.has(`phone:${normalizeGoogleContactPhone(value)}`))
-      if (possibleDuplicate) duplicateCandidates += 1
-      if (sample.length < 50) sample.push({ name: person.display_name, organization: person.organization_name, emails: person.emails, phones: person.phones, possibleDuplicate })
-    }
-  })
-  return { source, total, alreadyLinked, suppressed, possibleDuplicates: duplicateCandidates, preview: sample }
-}
-
-export async function importGoogleContactsAfterConfirmation(sourceList: Array<'contacts' | 'other_contacts'>, confirmed: boolean) {
-  requireContactsSyncEnabled()
-  if (confirmed !== true) throw new ContactsGoogleError('confirmation_required', 400)
-  const context = await getContactsGoogleContext()
-  if (!context.account) throw new ContactsGoogleError('google_contacts_not_connected', 409)
-  const sources = [...new Set(sourceList)]
-  const results = []
-  for (const source of sources) results.push(await runPull(context as NonNullableContext, source))
-  return { writes: { processed: 0, failed: 0 }, sources: results }
 }
 
 export async function disconnectGoogleContacts() {

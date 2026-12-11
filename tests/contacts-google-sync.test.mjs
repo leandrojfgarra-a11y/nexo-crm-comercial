@@ -273,7 +273,7 @@ test('import and sync routes are private responses; Gmail routes stay separate',
   const confirm = await read('../app/api/contatos/google/import/confirm/route.ts')
   const disconnect = await read('../app/api/contatos/google/disconnect/route.ts')
   for (const source of [status, importPreview, confirm, disconnect]) assert.match(source, /private, no-store/)
-  assert.match(confirm, /confirmed === true/)
+  assert.match(confirm, /body\.confirmed !== true/)
   const workspace = await read('../components/contacts-google-sync.tsx')
   assert.match(workspace, /Revisar e mesclar/)
   assert.match(workspace, /Aplicar mesclagem revisada/)
