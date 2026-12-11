@@ -3,7 +3,7 @@
 **Data:** 10/12/2026
 **Deployment que produziu a evidência:** `dpl_ArqE2YnkHDtHohN5dWReoLEMR2uk`
 **Referência diagnóstica informada:** `a3a29e95-bb2e-4458-a9cb-e1dc0f209668`
-**Estado:** correção de código preparada; publicação e homologação manual serão registradas após os checks finais.
+**Estado:** correção publicada em Production; aguarda a próxima homologação manual.
 
 ## Evidência e causa
 
@@ -37,7 +37,7 @@ O evento da etapa `scope_validation` agora contém somente presença booleana do
 
 ## Publicação
 
-Commit seletivo, push, deployment Production, SHA e alias serão registrados depois da validação final. Nenhuma configuração Supabase, Google Cloud, Gmail ou Vercel foi alterada.
+Commit seletivo `6945b03d67d26e99f88ed99f67d5a9815725f68a` publicado por push normal em `master`. Deployment funcional `dpl_AsCV1dY1ZmcWajR4bfKS3FcHJcUM` está Production `READY`, SHA/ref `master` confirmados, alias oficial `https://nexo-crm-comercial.vercel.app`. Nenhuma configuração Supabase, Google Cloud, Gmail ou Vercel foi alterada.
 
 ## Próxima homologação
 
