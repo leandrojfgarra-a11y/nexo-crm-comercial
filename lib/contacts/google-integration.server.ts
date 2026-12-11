@@ -8,7 +8,7 @@ import { resolveTenantContext } from '@/lib/tenant/context'
 import { createPeopleOAuthState, verifyPeopleOAuthState } from '@/lib/gmail/people-oauth.mjs'
 import { createGmailTokenCoordinator } from '@/lib/gmail/token-coordinator.mjs'
 import { decryptGmailToken, encryptGmailToken } from '@/lib/gmail/server'
-import { CONTACTS_GOOGLE_SCOPES, DEFAULT_GOOGLE_CATEGORY, GOOGLE_CONTACTS_SCOPES, GOOGLE_PERSON_FIELDS, buildGoogleContactPayload, classifyContactsApiStatus, collectGooglePeoplePages, hasContactsGooglePermissions, normalizeContactsGoogleIdentity, normalizeContactsGoogleScopes, normalizeGooglePerson, normalizeGoogleContactEmail, normalizeGoogleContactPhone, projectManagedContact, reconcileManagedContact, retryDelayMs, resolveAmbiguousCreateRetry, mergeGoogleUserDefined } from './google-people.mjs'
+import { DEFAULT_GOOGLE_CATEGORY, GOOGLE_CONTACTS_SCOPES, GOOGLE_PERSON_FIELDS, buildGoogleContactPayload, classifyContactsApiStatus, collectGooglePeoplePages, createContactsGoogleAuthorizationParams, diagnoseContactsGoogleScopes, hasContactsGooglePermissions, normalizeContactsGoogleIdentity, normalizeGooglePerson, normalizeGoogleContactEmail, normalizeGoogleContactPhone, projectManagedContact, reconcileManagedContact, retryDelayMs, resolveAmbiguousCreateRetry, resolveContactsGoogleScopes, mergeGoogleUserDefined } from './google-people.mjs'
 import { createContactsGoogleStatusDiagnostics } from './google-status-diagnostics.mjs'
 import { runContactsGoogleOAuthCallback } from './google-oauth-callback.mjs'
 
@@ -196,10 +196,7 @@ export async function beginContactsGoogleOAuth(requestUrl: string) {
     const context = await getContactsGoogleContext()
     const { state, cookie } = createPeopleOAuthState({ userId: context.tenant.userId, companyId: context.tenant.companyId, connectionId: STATE_BINDING, secret: config.clientSecret! })
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth')
-    url.search = new URLSearchParams({
-      client_id: config.clientId!, redirect_uri: config.redirectUri!, response_type: 'code',
-      scope: CONTACTS_GOOGLE_SCOPES.join(' '), access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true', state,
-    }).toString()
+    url.search = createContactsGoogleAuthorizationParams({ clientId: config.clientId!, redirectUri: config.redirectUri!, state }).toString()
     const response = NextResponse.redirect(url)
     response.cookies.set(STATE_COOKIE, cookie, { httpOnly: true, secure: new URL(requestUrl).protocol === 'https:', sameSite: 'lax', path: '/api/contatos/google/callback', maxAge: 600 })
     return response
@@ -244,15 +241,14 @@ export async function handleContactsGoogleOAuthCallback(request: Request) {
       return { ok: response.ok, status: response.status, tokens }
     },
     getGrantedScopes: async (tokens: { scope?: string; access_token: string }) => {
-      let scopes = normalizeContactsGoogleScopes(tokens.scope).filter(scope => CONTACTS_GOOGLE_SCOPES.includes(scope as any))
-      if (!tokens.scope) {
-        const info = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(tokens.access_token)}`, { cache: 'no-store' })
-          .then(response => response.json()).catch(() => ({})) as { scope?: string }
-        scopes = normalizeContactsGoogleScopes(info.scope).filter(scope => CONTACTS_GOOGLE_SCOPES.includes(scope as any))
-      }
-      return scopes
+      return resolveContactsGoogleScopes(tokens, async (accessToken: string) => {
+        const response = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken ?? '')}`, { cache: 'no-store' })
+        const info = await response.json().catch(() => ({})) as { scope?: string }
+        return { ok: response.ok, status: response.status, scope: info.scope }
+      })
     },
     hasRequiredScopes: hasContactsGooglePermissions,
+    diagnoseScopes: diagnoseContactsGoogleScopes,
     fetchIdentity: async (accessToken: string) => {
       const response = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
         headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store',

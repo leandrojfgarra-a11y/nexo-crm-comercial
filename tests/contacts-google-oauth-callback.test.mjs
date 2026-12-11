@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { runContactsGoogleOAuthCallback } from '../lib/contacts/google-oauth-callback.mjs'
 import { createContactsGoogleOAuthDiagnostics } from '../lib/contacts/google-oauth-callback.mjs'
 import { GOOGLE_OAUTH_RETURN_CODES, removeProcessedGoogleOAuthReturn } from '../lib/contacts/google-oauth-return.mjs'
+import { diagnoseContactsGoogleScopes, hasContactsGooglePermissions } from '../lib/contacts/google-people.mjs'
 
 const SECRET_FIXTURES = {
   authorizationCode: 'fake-authorization-code-sensitive',
@@ -35,8 +36,9 @@ function makeDependencies(overrides = {}) {
     readStateCookie: () => 'fake-signed-state-cookie',
     verifyState: () => true,
     exchangeCode: async () => { calls.push('exchange'); return { ok: true, status: 200, tokens: { access_token: SECRET_FIXTURES.accessToken, refresh_token: SECRET_FIXTURES.refreshToken, expires_in: 3600, scope: 'openid email https://www.googleapis.com/auth/contacts' } } },
-    getGrantedScopes: async () => ['openid', 'email', 'https://www.googleapis.com/auth/contacts'],
-    hasRequiredScopes: scopes => scopes.includes('https://www.googleapis.com/auth/contacts'),
+    getGrantedScopes: async () => ({ scopes: ['openid', 'email', 'https://www.googleapis.com/auth/contacts'], scopeFieldPresent: true }),
+    diagnoseScopes: diagnoseContactsGoogleScopes,
+    hasRequiredScopes: hasContactsGooglePermissions,
     fetchIdentity: async () => ({ ok: true, status: 200, profile: { sub: SECRET_FIXTURES.subject, email: SECRET_FIXTURES.email, email_verified: true } }),
     normalizeIdentity: profile => profile?.sub && profile?.email_verified ? { sub: profile.sub, email: profile.email } : null,
     encryptToken: async () => 'encrypted-fake-token',
@@ -109,8 +111,52 @@ test('callback mocks: privileged permission denial keeps the SQLSTATE and is not
 test('callback mocks: token exchange failure and insufficient scopes are explicit', async () => {
   const tokenFailure = makeDependencies({ exchangeCode: async () => ({ ok: false, status: 400, tokens: {} }) })
   assert.equal(resultOf(await runContactsGoogleOAuthCallback(makeRequest(), tokenFailure.dependencies)), 'authorization-failed')
-  const missingScopes = makeDependencies({ getGrantedScopes: async () => ['openid', 'email'] })
+  const missingScopes = makeDependencies({ getGrantedScopes: async () => ({ scopes: ['openid', 'email'], scopeFieldPresent: true }) })
   assert.equal(resultOf(await runContactsGoogleOAuthCallback(makeRequest(), missingScopes.dependencies)), 'contacts-permission-denied')
+  const diagnostic = missingScopes.events.find(event => event.data.stage === 'scope_validation')
+  assert.deepEqual(diagnostic.data.scopeDiagnostics, {
+    scopeFieldPresent: true, recognizedScopeCount: 2, contactsReadGranted: false, contactsWriteGranted: false,
+    otherContactsGranted: false, identityGranted: true, missingRequiredScopes: ['contacts'], scopeLookupHttpStatus: null,
+  })
+})
+
+test('callback accepts OpenID email alias and optional other contacts omission without Gmail permissions', async () => {
+  const { dependencies, events } = makeDependencies({
+    getGrantedScopes: async () => ({ scopes: ['openid', 'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/contacts'], scopeFieldPresent: true }),
+  })
+  const response = await runContactsGoogleOAuthCallback(makeRequest(), dependencies)
+  assert.equal(resultOf(response), 'connected')
+  const diagnostic = events.find(event => event.data.stage === 'scope_validation')
+  assert.deepEqual(diagnostic.data.scopeDiagnostics, {
+    scopeFieldPresent: true, recognizedScopeCount: 3, contactsReadGranted: true, contactsWriteGranted: true,
+    otherContactsGranted: false, identityGranted: true, missingRequiredScopes: [], scopeLookupHttpStatus: null,
+  })
+})
+
+test('callback scope lookup uses tokeninfo only when token response scope is absent and never assumes grants', async () => {
+  const { dependencies, events } = makeDependencies({
+    getGrantedScopes: async () => ({ scopes: ['openid', 'email'], scopeFieldPresent: false, scopeLookupHttpStatus: 200 }),
+  })
+  const response = await runContactsGoogleOAuthCallback(makeRequest(), dependencies)
+  assert.equal(resultOf(response), 'contacts-permission-denied')
+  const diagnostic = events.find(event => event.data.stage === 'scope_validation')
+  assert.equal(diagnostic.data.scopeDiagnostics.scopeFieldPresent, false)
+  assert.equal(diagnostic.data.scopeDiagnostics.scopeLookupHttpStatus, 200)
+  assert.deepEqual(diagnostic.data.scopeDiagnostics.missingRequiredScopes, ['contacts'])
+})
+
+test('callback records safe missing-scope metrics if the scope lookup itself fails', async () => {
+  const { dependencies, events } = makeDependencies({
+    exchangeCode: async () => ({ ok: true, status: 200, tokens: { access_token: SECRET_FIXTURES.accessToken, refresh_token: SECRET_FIXTURES.refreshToken } }),
+    getGrantedScopes: async () => { throw Object.assign(new Error(SECRET_FIXTURES.accessToken), { status: 503 }) },
+  })
+  const response = await runContactsGoogleOAuthCallback(makeRequest(), dependencies)
+  assert.equal(resultOf(response), 'unexpected')
+  const diagnostic = events.find(event => event.data.stage === 'scope_validation')
+  assert.equal(diagnostic.data.scopeDiagnostics.scopeFieldPresent, false)
+  assert.equal(diagnostic.data.scopeDiagnostics.scopeLookupHttpStatus, 503)
+  assert.deepEqual(diagnostic.data.scopeDiagnostics.missingRequiredScopes, ['openid', 'email', 'contacts'])
+  assert.ok(!JSON.stringify(events).includes(SECRET_FIXTURES.accessToken))
 })
 
 test('callback mocks: unverified or missing Google identity is rejected before account lookup', async () => {
@@ -188,6 +234,26 @@ test('OAuth diagnostics accept only allow-listed stages and sanitized metadata',
     sqlState: '42501', httpStatus: 403, durationMs: 7,
   })
   for (const secret of Object.values(SECRET_FIXTURES)) assert.ok(!JSON.stringify(events).includes(secret))
+})
+
+test('OAuth scope log sanitizer exposes only safe booleans, count, status, and fixed missing-scope names', () => {
+  const events = []
+  const logger = { info: (event, data) => events.push(data), error: (event, data) => events.push(data) }
+  const diagnostics = createContactsGoogleOAuthDiagnostics({ correlationId: 'test-scope-correlation', logger })
+  diagnostics.record('scope_validation', 'denied', {
+    code: 'contacts-permission-denied',
+    scopeDiagnostics: {
+      scopeFieldPresent: true, recognizedScopeCount: 3, contactsReadGranted: true, contactsWriteGranted: false,
+      otherContactsGranted: false, identityGranted: true, missingRequiredScopes: ['contacts', SECRET_FIXTURES.email, 'secret-scope'],
+      scopeLookupHttpStatus: 200, rawResponse: Object.values(SECRET_FIXTURES).join('|'),
+    },
+  })
+  assert.deepEqual(events[0].scopeDiagnostics, {
+    scopeFieldPresent: true, recognizedScopeCount: 3, contactsReadGranted: true, contactsWriteGranted: false,
+    otherContactsGranted: false, identityGranted: true, missingRequiredScopes: ['contacts'], scopeLookupHttpStatus: 200,
+  })
+  for (const secret of Object.values(SECRET_FIXTURES)) assert.ok(!JSON.stringify(events).includes(secret))
+  assert.ok(!JSON.stringify(events).includes('rawResponse'))
 })
 
 test('Contacts OAuth callback remains isolated from Gmail OAuth callback and storage', async () => {

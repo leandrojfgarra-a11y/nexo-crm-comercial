@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createPeopleOAuthState, verifyPeopleOAuthState } from '../lib/gmail/people-oauth.mjs'
 import {
-  CONTACTS_GOOGLE_REQUIRED_SCOPES, CONTACTS_GOOGLE_SCOPES, GOOGLE_CONTACTS_SCOPES, buildGoogleContactPayload,
+  CONTACTS_GOOGLE_RECOGNIZED_SCOPES, CONTACTS_GOOGLE_REQUIRED_SCOPES, CONTACTS_GOOGLE_SCOPES, GOOGLE_CONTACTS_SCOPES, buildGoogleContactPayload,
   classifyContactsApiStatus, collectGooglePeoplePages, mergeGoogleUserDefined, normalizeGooglePerson,
-  hasContactsGooglePermissions, matchGoogleContactCandidates, normalizeContactsGoogleIdentity, normalizeContactsGoogleScopes,
+  createContactsGoogleAuthorizationParams, diagnoseContactsGoogleScopes, filterContactsGoogleScopes, hasContactsGooglePermissions, matchGoogleContactCandidates, normalizeContactsGoogleIdentity, normalizeContactsGoogleScopes, resolveContactsGoogleScopes,
   projectManagedContact, reconcileManagedContact, retryDelayMs, resolveAmbiguousCreateRetry,
 } from '../lib/contacts/google-people.mjs'
 
@@ -23,6 +23,64 @@ test('normalizes Google returned scope aliases and accepts the optional other co
   assert.deepEqual(normalizeContactsGoogleScopes(`openid email ${GOOGLE_CONTACTS_SCOPES.contacts}`), CONTACTS_GOOGLE_REQUIRED_SCOPES)
   assert.equal(hasContactsGooglePermissions(CONTACTS_GOOGLE_REQUIRED_SCOPES), true)
   assert.equal(hasContactsGooglePermissions(['openid', 'email', GOOGLE_CONTACTS_SCOPES.otherContacts]), false)
+})
+
+test('Google OIDC email scope alias is accepted without requiring the optional other contacts scope', () => {
+  const granted = ['openid', 'https://www.googleapis.com/auth/userinfo.email', GOOGLE_CONTACTS_SCOPES.contacts]
+  assert.deepEqual(normalizeContactsGoogleScopes(granted), CONTACTS_GOOGLE_REQUIRED_SCOPES)
+  assert.equal(hasContactsGooglePermissions(granted), true)
+  assert.deepEqual(normalizeContactsGoogleScopes(`openid email https://www.google.com/m8/feeds/`), CONTACTS_GOOGLE_REQUIRED_SCOPES)
+  assert.ok(CONTACTS_GOOGLE_RECOGNIZED_SCOPES.includes('https://www.googleapis.com/auth/contacts.readonly'))
+})
+
+test('read-only contacts, Gmail-only scopes, and Gmail People scopes without Contacts write are insufficient', () => {
+  const readonly = diagnoseContactsGoogleScopes(['openid', 'email', 'https://www.googleapis.com/auth/contacts.readonly'])
+  assert.equal(readonly.contactsReadGranted, true)
+  assert.equal(readonly.contactsWriteGranted, false)
+  assert.deepEqual(readonly.missingRequiredScopes, ['contacts'])
+  assert.equal(hasContactsGooglePermissions(['openid', 'email', 'https://www.googleapis.com/auth/contacts.readonly']), false)
+  assert.equal(hasContactsGooglePermissions(['https://www.googleapis.com/auth/gmail.readonly']), false)
+  assert.equal(hasContactsGooglePermissions(['openid', 'email', 'https://www.googleapis.com/auth/contacts.readonly', 'https://www.googleapis.com/auth/contacts.other.readonly']), false)
+  assert.equal(hasContactsGooglePermissions(['openid', 'email', 'https://www.googleapis.com/auth/contacts', 'https://www.googleapis.com/auth/gmail.readonly']), true)
+  assert.deepEqual(filterContactsGoogleScopes(['openid', 'email', GOOGLE_CONTACTS_SCOPES.contacts, GOOGLE_CONTACTS_SCOPES.otherContacts, 'https://www.googleapis.com/auth/gmail.readonly']), CONTACTS_GOOGLE_SCOPES)
+})
+
+test('authorization request encodes required and optional scopes with offline incremental consent', () => {
+  const params = createContactsGoogleAuthorizationParams({ clientId: 'fake-client', redirectUri: 'https://crm.example/callback', state: 'fake-state' })
+  assert.equal(params.get('scope'), CONTACTS_GOOGLE_SCOPES.join(' '))
+  assert.equal(params.get('access_type'), 'offline')
+  assert.equal(params.get('prompt'), 'consent')
+  assert.equal(params.get('include_granted_scopes'), 'true')
+  assert.equal(params.get('response_type'), 'code')
+  assert.ok(params.toString().includes('scope=openid+email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcontacts'))
+})
+
+test('scope diagnostics report only bounded permission booleans and allowlisted missing names', () => {
+  const result = diagnoseContactsGoogleScopes([
+    'openid', 'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/contacts.readonly', 'https://www.googleapis.com/auth/gmail.readonly',
+  ], { scopeFieldPresent: false, scopeLookupHttpStatus: 200 })
+  assert.deepEqual(result, {
+    scopeFieldPresent: false, recognizedScopeCount: 3, contactsReadGranted: true, contactsWriteGranted: false,
+    otherContactsGranted: false, identityGranted: true, missingRequiredScopes: ['contacts'], scopeLookupHttpStatus: 200,
+  })
+  assert.equal(result.missingRequiredScopes.some(value => value.includes('googleapis.com')), false)
+})
+
+test('missing token response scope queries tokeninfo and never assumes requested scopes were granted', async () => {
+  let lookedUpToken = null
+  const result = await resolveContactsGoogleScopes({ access_token: 'fake-token', scope: '' }, async token => {
+    lookedUpToken = token
+    return { ok: true, status: 200, scope: `openid email ${GOOGLE_CONTACTS_SCOPES.contacts}` }
+  })
+  assert.equal(lookedUpToken, 'fake-token')
+  assert.equal(result.scopeFieldPresent, false)
+  assert.equal(result.scopeLookupHttpStatus, 200)
+  assert.deepEqual(result.scopes, CONTACTS_GOOGLE_REQUIRED_SCOPES)
+
+  const failedLookup = await resolveContactsGoogleScopes({ access_token: 'fake-token' }, async () => ({ ok: false, status: 403, scope: CONTACTS_GOOGLE_SCOPES.join(' ') }))
+  assert.deepEqual(failedLookup.scopes, [])
+  assert.equal(failedLookup.scopeLookupHttpStatus, 403)
 })
 
 test('validates Google identity using stable subject and verified email claims', () => {
@@ -150,7 +208,8 @@ test('uses separate callback, encrypted independent tokens, explicit sync gate a
   const callbackFlow = await read('../lib/contacts/google-oauth-callback.mjs')
   assert.match(service, /\/api\/contatos\/google\/callback/)
   assert.match(service, /GOOGLE_CONTACTS_REDIRECT_URI/)
-  assert.match(service, /scope: CONTACTS_GOOGLE_SCOPES\.join\(' '\)/)
+  assert.match(service, /createContactsGoogleAuthorizationParams\(/)
+  assert.match(service, /resolveContactsGoogleScopes\(tokens/)
   assert.match(service, /process\.env\.CONTACTS_GOOGLE_SYNC_ENABLED === 'true'/)
   assert.match(service, /contactsSyncEnabled\(\).*contacts-sync-disabled/)
   assert.match(service, /verifyPeopleOAuthState\(/)
@@ -160,7 +219,7 @@ test('uses separate callback, encrypted independent tokens, explicit sync gate a
   assert.match(service, /normalizeIdentity: normalizeContactsGoogleIdentity/)
   assert.match(callbackFlow, /identity-verification-failed/)
   assert.match(callbackFlow, /contacts-permission-denied/)
-  assert.match(service, /redirect_uri: config\.redirectUri/)
+  assert.match(service, /redirectUri: config\.redirectUri/)
   assert.ok(service.indexOf("if (!contactsSyncEnabled()) return Response.redirect(callbackRedirect(requestUrl, 'contacts-sync-disabled'))") < service.indexOf('const config = getContactsGoogleConfig()', service.indexOf('export async function beginContactsGoogleOAuth')))
   assert.ok(callbackFlow.indexOf("if (!enabled)") < callbackFlow.indexOf("dependencies.exchangeCode"))
   assert.match(service, /url\.pathname === callbackPath/)
